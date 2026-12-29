@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub use picket_core::{
-    request_binding_for, AttenuationRequest, CapabilityError, ChildCapability, Decision,
-    ExecPolicy, FilesystemPolicy, NetworkPolicy, RequestBinding, RootCapability, TaskManifest,
-    ToolRequest, Utc, Uuid, VerificationError,
+    request_binding_for, AttenuationRequest, CapabilityError, ChildCapability, DateTime, Decision,
+    ExecPolicy, FilesystemPolicy, NetworkPolicy, PermissionSet, RequestBinding, RootCapability,
+    TaskManifest, ToolRequest, Utc, Uuid, VerificationError,
 };

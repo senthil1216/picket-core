@@ -98,7 +98,7 @@ Treat untrusted callers — model output, plugin code, external commands — as 
   Task manifest  (operator-authored, outside workspace, TCB)
        |
        v
-  Capability authority   — mints root capability, holds signing key
+  Capability authority   — mints per-task Ed25519 keypair, signs root, retains public key
        |
        v
   Root capability  — caveats: filesystem scope, exec allowlist, network policy, TTL, task_id
@@ -119,7 +119,7 @@ Treat untrusted callers — model output, plugin code, external commands — as 
   Attenuate to child capability  — append-only narrowing; single-use; seconds TTL; this-call-only
        |
        v
-  Verifier (PEP)  — signature chain, expiry, root revocation check, request-bound tool binding
+  Verifier (PEP)  — signature chain, embedded block checks, expiry, request-bound tool binding
        |  <----> Policy engine (PDP): Rust decision over the full caveat set + request context
        v
   Decision
@@ -132,10 +132,8 @@ Treat untrusted callers — model output, plugin code, external commands — as 
 
 ### Hardening invariants (each is a deliverable, not optional)
 
-- **Attenuation integrity** — children are minted by *appending* restricting caveats only. Defended two ways: (1) a type-level constraint where the attenuated-capability type has exactly one constructor (an append-only API) — "replace a caveat" or "construct from scratch" is not expressible in the type system; (2) property-based tests over random attenuation chains asserting the permitted set can only shrink.
-- **Hard constraint** — wrap `biscuit-auth`'s own attenuation primitives. Do **not** re-implement the attenuation algebra. Re-implementation is the single most likely way to silently void the thesis.
-- **Default-deny is architectural** — "deny" is the result of *no policy rule matching*, not a deny rule a later rule could shadow. It is structurally impossible for an added rule to override the default.
-- **Audit integrity** — the hash chain binds the previous entry's hash *and* the capability token's signature, so tampering with either the log or the token record is detectable. Audit entries are human-readable and include the exact failing caveat name plus request context.
+- **Attenuation integrity** — children are minted by *appending* restricting caveats only. Defended three ways: (1) a type-level constraint where the attenuated-capability type has only an append-only constructor; (2) Biscuit `check if` rules embedded in every block and evaluated during decode so even an externally appended block cannot widen authority; and (3) property-based tests over attenuation asserting the permitted set can only shrink.
+- **Audit integrity** — the hash chain binds the previous entry's hash and the structured event fields (task ID, tool name, target, nonce, and denial reason), so any edit to a recorded entry or link is detectable. (Capability token signatures are verified by the PEP rather than hashed into the audit record.)
 
 ---
 

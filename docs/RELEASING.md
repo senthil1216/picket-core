@@ -1,4 +1,4 @@
-# Verifying Picket 0.1.0
+# Verifying Picket 0.2.0
 
 Use Rust 1.88 for the minimum compiler check and current stable Cargo to package
 both workspace dependencies together. Start at the repository root. A clean
@@ -28,6 +28,8 @@ version resolves. Only publish with explicit release approval. After publication
 repeat the example in a fresh project with a registry dependency on `picket`
 and no local patch.
 
-The first release covers local authorization only. Exclude external token
-import, execution, sandboxing, model clients and remote identity from release
-claims. No other Picket packages are required.
+The 0.2 release covers local authorization only and introduces a breaking audit
+format (`AUDIT_FORMAT_VERSION = 2` with `task_id`, `target`, and `nonce`) and
+`#[non_exhaustive]` public enums. Exclude external token import, execution,
+sandboxing, model clients and remote identity from release claims. No other
+Picket packages are required.

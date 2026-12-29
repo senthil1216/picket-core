@@ -1,6 +1,6 @@
 [package]
 name = "picket-core"
-version = "0.1.0"
+version = "0.2.0"
 description = "In-process authorization for agent tools with scoped, time-limited capabilities"
 edition.workspace = true
 license.workspace = true

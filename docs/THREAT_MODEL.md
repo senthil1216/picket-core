@@ -1,6 +1,6 @@
 # Picket demo threat model
 
-For the release library see [Picket Core’s trust boundary](../crates/picket-core/README.md#trust-boundary-for-01). The demo assumes a trusted local host, stable paths and enforced mode.
+For the release library see [Picket Core’s trust boundary](../crates/picket-core/README.md#trust-boundary-for-02). The demo assumes a trusted local host, stable paths and enforced mode.
 
 **Picket** is a capability-based authorization framework whose core claim is *structural*: given an intact runtime, no sequence of outputs from an untrusted principal (LLM, plugin, external command, etc.) can cause a tool action outside the bounds of the original task-granted capability, because the operation that would permit widening authority does not exist in the capability algebra.
 
@@ -10,7 +10,7 @@ This document makes the security claims, trusted computing base, and limitations
 
 - The operator and their task instruction.
 - The task manifest (operator-authored, provenance outside the runtime workspace; lives in the TCB).
-- The capability authority (holds the root signing key; runs under operator control).
+- The capability authority (mints an ephemeral per-task Ed25519 root keypair inside trusted host code, discards the private key after signing block 0, and retains the public verification key).
 - The code integrity of:
   - The orchestrator (trusted code, even when behaviorally driven by an untrusted principal).
   - Picket Core and the private Picket tools crate.

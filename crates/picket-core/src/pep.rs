@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 
 /// A grant failed verification. The caller must stop before executing the tool.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VerificationError {
     #[error("capability is expired")]
     Expired,
@@ -53,14 +54,32 @@ pub fn verify(
     now: DateTime<Utc>,
     actual_binding: Option<&RequestBinding>,
 ) -> Result<VerifiedCapability, VerificationError> {
+    verify_with_key(
+        capability,
+        capability.root_public_key(),
+        now,
+        actual_binding,
+    )
+}
+
+/// Recover and verify a child grant using an explicit host-trusted root public
+/// key, clock, and optional request binding.
+pub fn verify_with_key(
+    capability: &ChildCapability,
+    trusted_root_public_key: &[u8],
+    now: DateTime<Utc>,
+    actual_binding: Option<&RequestBinding>,
+) -> Result<VerifiedCapability, VerificationError> {
     // Recover the authoritative state FROM the signed token. This both verifies
     // the signature chain and rejects a struct whose plaintext fields were
     // tampered after signing — the bug that previously let a valid signature
     // launder a widened `permissions` struct past the PDP.
-    let state = capability.verify_and_decode().map_err(|e| match e {
-        CapabilityError::TokenStateMismatch => VerificationError::StateTampered,
-        other => VerificationError::SignatureChain(other.to_string()),
-    })?;
+    let state = capability
+        .verify_and_decode_with_key(trusted_root_public_key)
+        .map_err(|e| match e {
+            CapabilityError::TokenStateMismatch => VerificationError::StateTampered,
+            other => VerificationError::SignatureChain(other.to_string()),
+        })?;
 
     if state.expires_at() <= now {
         return Err(VerificationError::Expired);

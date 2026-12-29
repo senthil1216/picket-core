@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 artifacts=${CARGO_TARGET_DIR:-target}/package
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/picket-consumer.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-version=0.1.0
+version=0.2.0
 for crate in picket-core picket; do
     tar -xzf "$artifacts/$crate-$version.crate" -C "$tmp"
     grep -Fqx 'repository = "https://github.com/senthil1216/picket-core"' "$tmp/$crate-$version/Cargo.toml"

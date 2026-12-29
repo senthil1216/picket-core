@@ -1,8 +1,17 @@
 //! This integration test depends only on the public picket entry point.
 use picket::{
-    request_binding_for, AttenuationRequest, CapabilityError, Decision, RootCapability,
-    TaskManifest, ToolRequest, Utc, Uuid, VerificationError,
+    request_binding_for, AttenuationRequest, CapabilityError, DateTime, Decision, PermissionSet,
+    RootCapability, TaskManifest, ToolRequest, Utc, Uuid, VerificationError,
 };
+
+fn check_at(
+    child: &picket::ChildCapability,
+    trusted_key: &[u8],
+    request: &ToolRequest,
+    now: DateTime<Utc>,
+) -> Result<Decision, VerificationError> {
+    child.authorize_with_key(trusted_key, request, now, None)
+}
 
 #[test]
 fn authorization_checks_the_requested_operation() {
@@ -76,4 +85,32 @@ fn nested_delegation_preserves_request_and_nonce() {
         bound.attenuate(narrower, now),
         Err(CapabilityError::BindingChanged)
     );
+}
+
+#[test]
+fn authorize_with_key_rejects_foreign_root_key_and_subset_check_works() {
+    let now = Utc::now();
+    let parent_manifest = TaskManifest::read_only("/project", 60);
+    let root = RootCapability::mint(&parent_manifest, now).unwrap();
+    let other_root = RootCapability::mint(&parent_manifest, now).unwrap();
+
+    let child = root
+        .attenuate(AttenuationRequest::read_only("/project/docs", 30), now)
+        .unwrap();
+    let read = ToolRequest::Read {
+        path: "/project/docs/guide.md".into(),
+    };
+
+    assert_eq!(
+        check_at(&child, root.root_public_key(), &read, now),
+        Ok(Decision::Allow)
+    );
+    assert!(matches!(
+        check_at(&child, other_root.root_public_key(), &read, now),
+        Err(VerificationError::SignatureChain(_))
+    ));
+
+    let parent_perms = PermissionSet::from_manifest(&parent_manifest).unwrap();
+    assert!(child.permissions().is_subset_of(&parent_perms));
+    assert!(!parent_perms.is_subset_of(child.permissions()));
 }

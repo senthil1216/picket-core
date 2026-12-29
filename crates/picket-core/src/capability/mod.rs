@@ -151,6 +151,7 @@ impl VerifiedState {
 
 /// Reason a manifest, grant or delegation request was rejected.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CapabilityError {
     #[error("invalid task manifest: {0}")]
     InvalidManifest(#[from] ManifestError),
@@ -162,6 +163,8 @@ pub enum CapabilityError {
     WriteScopeWidened,
     #[error("requested exec authority widens parent capability")]
     ExecScopeWidened,
+    #[error("requested network authority widens parent capability")]
+    NetworkScopeWidened,
     #[error("a bound grant cannot be rebound to a different request")]
     BindingChanged,
     #[error("child TTL must be positive")]
@@ -231,6 +234,35 @@ impl PermissionSet {
     /// Executable identifiers granted by this scope.
     pub fn exec_binaries(&self) -> &BTreeSet<String> {
         &self.exec_binaries
+    }
+
+    /// Return `true` when every permission in `self` is contained within `parent`.
+    ///
+    /// Returns `false` if any root in `self` or `parent` is relative, contains
+    /// `.` or `..` components, or fails canonicalization (for example, a
+    /// `PermissionSet` deserialized from untrusted input).
+    pub fn is_subset_of(&self, parent: &PermissionSet) -> bool {
+        let Ok(child_read) = checked_paths(&self.readable_roots) else {
+            return false;
+        };
+        let Ok(parent_read) = checked_paths(&parent.readable_roots) else {
+            return false;
+        };
+        let Ok(child_write) = checked_paths(&self.writable_roots) else {
+            return false;
+        };
+        let Ok(parent_write) = checked_paths(&parent.writable_roots) else {
+            return false;
+        };
+
+        child_read
+            .iter()
+            .all(|p| is_under_any_root(p, &parent_read))
+            && child_write
+                .iter()
+                .all(|p| is_under_any_root(p, &parent_write))
+            && self.exec_binaries.is_subset(&parent.exec_binaries)
+            && network_is_narrower(parent.network, self.network)
     }
 
     pub(crate) fn from_codec(
@@ -416,15 +448,30 @@ impl ChildCapability {
     /// capability state **from the signed token**, not from the plaintext
     /// struct fields.
     ///
-    /// This is the enforcement entry point. It additionally rejects any
-    /// capability whose in-memory `permissions`/`expires_at`/`request_binding`
-    /// fields disagree with the signed token — e.g. a validly-signed token
-    /// carrying a `permissions` struct that was widened after signing across a
-    /// serialization boundary. Without this check the signature would verify
-    /// while a downstream PDP read the tampered struct, silently widening
-    /// authority. See [`VerifiedState`].
+    /// This verifies against the root public key carried on this in-process
+    /// capability. When verifying a capability across a trust boundary, prefer
+    /// [`Self::verify_and_decode_with_key`] with a host-trusted root public key.
     pub fn verify_and_decode(&self) -> Result<VerifiedState, CapabilityError> {
-        let public_key = parse_public_key(&self.root_public_key)?;
+        self.verify_and_decode_with_key(&self.root_public_key)
+    }
+
+    /// Verify the biscuit signature chain using an explicit host-trusted root
+    /// public key and recover the authoritative capability state from the signed
+    /// token.
+    ///
+    /// Rejects any capability whose token was signed under a different root key,
+    /// whose appended blocks attempt to widen authority, or whose in-memory
+    /// fields disagree with the signed token. See [`VerifiedState`].
+    pub fn verify_and_decode_with_key(
+        &self,
+        trusted_root_public_key: &[u8],
+    ) -> Result<VerifiedState, CapabilityError> {
+        if self.root_public_key.as_slice() != trusted_root_public_key {
+            return Err(CapabilityError::Biscuit(
+                "capability root public key does not match trusted host key".to_string(),
+            ));
+        }
+        let public_key = parse_public_key(trusted_root_public_key)?;
         let decoded = biscuit_codec::decode_state(&self.token, public_key)?;
 
         // Defense in depth: the plaintext mirror must not diverge from the
@@ -485,6 +532,9 @@ fn validate_attenuation(
     if !request.exec_binaries.is_subset(&parent.exec_binaries) {
         return Err(CapabilityError::ExecScopeWidened);
     }
+    if !network_is_narrower(parent.network, request.network) {
+        return Err(CapabilityError::NetworkScopeWidened);
+    }
     if request.ttl_seconds == 0 {
         return Err(CapabilityError::EmptyTtl);
     }
@@ -523,7 +573,7 @@ where
         .collect()
 }
 
-fn checked_path(path: &Path) -> Result<PathBuf, CapabilityError> {
+pub(crate) fn checked_path(path: &Path) -> Result<PathBuf, CapabilityError> {
     if !path.is_absolute()
         || path
             .components()
@@ -559,8 +609,14 @@ fn resolve_existing_ancestor(path: &Path) -> Option<PathBuf> {
     }
 }
 
-fn is_under_any_root(path: &Path, roots: &BTreeSet<PathBuf>) -> bool {
-    roots.iter().any(|root| path.starts_with(root))
+pub(crate) fn is_under_any_root(path: &Path, roots: &BTreeSet<PathBuf>) -> bool {
+    path.ancestors().any(|ancestor| roots.contains(ancestor))
+}
+
+pub(crate) fn network_is_narrower(parent: NetworkPolicy, requested: NetworkPolicy) -> bool {
+    match (parent, requested) {
+        (NetworkPolicy::DenyAll, NetworkPolicy::DenyAll) => true,
+    }
 }
 
 #[cfg(test)]
@@ -809,6 +865,281 @@ mod tests {
         let other_keypair = biscuit_auth::KeyPair::new();
 
         assert!(biscuit_codec::verify_signature(root.token(), other_keypair.public()).is_err());
+    }
+
+    #[test]
+    fn appended_widening_biscuit_block_is_rejected() {
+        use biscuit_auth::builder::{fact, int, string, BlockBuilder};
+        use biscuit_auth::Biscuit;
+
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let root = RootCapability::mint(&root_manifest(), now).unwrap();
+        let child = root
+            .attenuate(attenuation_request(&["/repo/pkg"], &[], &[], 30), now)
+            .unwrap();
+
+        let public_key = parse_public_key(child.root_public_key()).unwrap();
+        let biscuit = Biscuit::from(child.token(), public_key).unwrap();
+
+        // Adversarial holder appends block 2 claiming /, bash, and expiry 2099.
+        let mut widened = BlockBuilder::new();
+        widened
+            .add_fact(fact(
+                "expires_at",
+                &[int(2), string("2099-01-01T00:00:00Z")],
+            ))
+            .unwrap();
+        widened
+            .add_fact(fact("read_root", &[int(2), string("/")]))
+            .unwrap();
+        widened
+            .add_fact(fact("write_root", &[int(2), string("/")]))
+            .unwrap();
+        widened
+            .add_fact(fact("exec_binary", &[int(2), string("bash")]))
+            .unwrap();
+        widened
+            .add_fact(fact("network", &[int(2), string("deny_all")]))
+            .unwrap();
+        let tampered_bytes = biscuit.append(widened).unwrap().to_vec().unwrap();
+
+        // Signature chain is cryptographically valid (Biscuit allows anyone to append),
+        // but decode_state MUST reject the widened block via earlier blocks' checks.
+        assert!(biscuit_codec::verify_signature(&tampered_bytes, public_key).is_ok());
+        assert!(biscuit_codec::decode_state(&tampered_bytes, public_key).is_err());
+    }
+
+    #[test]
+    fn appended_block_widening_back_to_root_or_dropping_binding_is_rejected() {
+        use biscuit_auth::builder::{fact, int, string, BlockBuilder};
+        use biscuit_auth::Biscuit;
+
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let root = RootCapability::mint(&root_manifest(), now).unwrap();
+        let nonce = Uuid::new_v4();
+        let mut req = attenuation_request(&["/repo/pkg"], &[], &[], 30);
+        req.request_binding = Some(RequestBinding {
+            tool_name: "fs_read".into(),
+            argument_hash: hash_tool_arguments("fs_read", b"a", nonce),
+            nonce,
+        });
+        let child = root.attenuate(req, now).unwrap();
+        let public_key = parse_public_key(child.root_public_key()).unwrap();
+        let biscuit = Biscuit::from(child.token(), public_key).unwrap();
+
+        // Case 1: try to widen read scope from /repo/pkg back to /repo (valid in root,
+        // wider than child 1) while keeping valid expiry.
+        let mut widen_to_root = BlockBuilder::new();
+        widen_to_root
+            .add_fact(fact(
+                "expires_at",
+                &[int(2), string(&(now + Duration::seconds(20)).to_rfc3339())],
+            ))
+            .unwrap();
+        widen_to_root
+            .add_fact(fact("read_root", &[int(2), string("/repo")]))
+            .unwrap();
+        widen_to_root
+            .add_fact(fact("network", &[int(2), string("deny_all")]))
+            .unwrap();
+        let bytes = biscuit.append(widen_to_root).unwrap().to_vec().unwrap();
+        assert!(biscuit_codec::decode_state(&bytes, public_key).is_err());
+
+        // Case 2: keep narrow /repo/pkg and valid expiry, but drop the binding.
+        let mut drop_binding = BlockBuilder::new();
+        drop_binding
+            .add_fact(fact(
+                "expires_at",
+                &[int(2), string(&(now + Duration::seconds(20)).to_rfc3339())],
+            ))
+            .unwrap();
+        drop_binding
+            .add_fact(fact("read_root", &[int(2), string("/repo/pkg")]))
+            .unwrap();
+        drop_binding
+            .add_fact(fact("network", &[int(2), string("deny_all")]))
+            .unwrap();
+        let bytes = biscuit.append(drop_binding).unwrap().to_vec().unwrap();
+        assert!(biscuit_codec::decode_state(&bytes, public_key).is_err());
+    }
+
+    #[test]
+    fn special_characters_in_paths_and_binaries_roundtrip_without_datalog_errors() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let tricky_path = PathBuf::from("/repo/dir\"with\nnewline\\slash");
+        let tricky_bin = "tool\"with\nnewline".to_string();
+        let manifest = TaskManifest {
+            task_id: Uuid::new_v4(),
+            repo_root: tricky_path.clone(),
+            ttl_seconds: 60,
+            filesystem: FilesystemPolicy {
+                readable_roots: vec![tricky_path.clone()],
+                writable_roots: vec![tricky_path.clone()],
+            },
+            exec: ExecPolicy {
+                allowed_binaries: vec![tricky_bin.clone()],
+            },
+            network: NetworkPolicy::DenyAll,
+        };
+        let root = RootCapability::mint(&manifest, now).unwrap();
+        let child = root
+            .attenuate(
+                AttenuationRequest {
+                    readable_roots: BTreeSet::from([tricky_path.clone()]),
+                    writable_roots: BTreeSet::from([tricky_path.clone()]),
+                    exec_binaries: BTreeSet::from([tricky_bin.clone()]),
+                    network: NetworkPolicy::DenyAll,
+                    ttl_seconds: 30,
+                    request_binding: None,
+                },
+                now,
+            )
+            .unwrap();
+
+        let verified = child.verify_and_decode().unwrap();
+        assert!(verified.permissions().allows_read(&tricky_path));
+        assert!(verified.permissions().allows_exec(&tricky_bin));
+    }
+
+    #[test]
+    fn verify_and_decode_with_key_rejects_mismatched_host_key() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let root = RootCapability::mint(&root_manifest(), now).unwrap();
+        let attacker_root = RootCapability::mint(&root_manifest(), now).unwrap();
+        let attacker_child = attacker_root
+            .attenuate(attenuation_request(&["/repo/pkg"], &[], &[], 30), now)
+            .unwrap();
+
+        assert!(attacker_child
+            .verify_and_decode_with_key(root.root_public_key())
+            .is_err());
+        assert!(attacker_child
+            .verify_and_decode_with_key(attacker_root.root_public_key())
+            .is_ok());
+    }
+
+    #[test]
+    fn permission_set_is_subset_of_checks_all_dimensions() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let root = RootCapability::mint(&root_manifest(), now).unwrap();
+        let narrow = root
+            .attenuate(
+                attenuation_request(&["/repo/pkg"], &["/repo/src/mod"], &["python"], 30),
+                now,
+            )
+            .unwrap();
+
+        assert!(narrow.permissions().is_subset_of(root.permissions()));
+        assert!(root.permissions().is_subset_of(root.permissions()));
+        assert!(!root.permissions().is_subset_of(narrow.permissions()));
+    }
+
+    #[test]
+    fn is_subset_of_rejects_deserialized_non_canonical_paths() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let root = RootCapability::mint(&root_manifest(), now).unwrap();
+
+        let crafted: PermissionSet = serde_json::from_str(
+            r#"{"readable_roots":["/repo/../etc"],"writable_roots":[],"exec_binaries":[],"network":"DenyAll"}"#,
+        )
+        .unwrap();
+        assert!(!crafted.is_subset_of(root.permissions()));
+        assert!(!root.permissions().is_subset_of(&crafted));
+    }
+
+    #[test]
+    fn appended_block_poisoning_earlier_block_id_is_rejected() {
+        use biscuit_auth::builder::{fact, int, string, BlockBuilder};
+        use biscuit_auth::Biscuit;
+
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let root = RootCapability::mint(&root_manifest(), now).unwrap();
+        let child = root
+            .attenuate(attenuation_request(&["/repo/pkg"], &[], &[], 30), now)
+            .unwrap();
+
+        let public_key = parse_public_key(child.root_public_key()).unwrap();
+        let biscuit = Biscuit::from(child.token(), public_key).unwrap();
+
+        // Attacker appends block 2 that tries to poison block 1 with `/` so
+        // block 2's own `/` would appear to narrow block 1.
+        let mut poison = BlockBuilder::new();
+        poison
+            .add_fact(fact("read_root", &[int(1), string("/")]))
+            .unwrap();
+        poison
+            .add_fact(fact(
+                "expires_at",
+                &[int(2), string(&(now + Duration::seconds(20)).to_rfc3339())],
+            ))
+            .unwrap();
+        poison
+            .add_fact(fact("read_root", &[int(2), string("/")]))
+            .unwrap();
+        poison
+            .add_fact(fact("network", &[int(2), string("deny_all")]))
+            .unwrap();
+        let tampered_bytes = biscuit.append(poison).unwrap().to_vec().unwrap();
+
+        assert!(biscuit_codec::verify_signature(&tampered_bytes, public_key).is_ok());
+        assert!(biscuit_codec::decode_state(&tampered_bytes, public_key).is_err());
+    }
+
+    #[test]
+    fn many_roots_verify_quickly_with_compact_token() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let mut roots: Vec<PathBuf> = (0..200)
+            .map(|i| PathBuf::from(format!("/repo/pkg_{i:03}")))
+            .collect();
+        roots.insert(0, PathBuf::from("/repo"));
+
+        let manifest = TaskManifest {
+            task_id: Uuid::nil(),
+            repo_root: PathBuf::from("/repo"),
+            ttl_seconds: 60,
+            filesystem: FilesystemPolicy {
+                readable_roots: roots.clone(),
+                writable_roots: vec![],
+            },
+            exec: ExecPolicy {
+                allowed_binaries: vec!["python".to_string()],
+            },
+            network: NetworkPolicy::DenyAll,
+        };
+        let root = RootCapability::mint(&manifest, now).unwrap();
+        let child_roots: BTreeSet<PathBuf> = roots.into_iter().skip(1).collect();
+        let child = root
+            .attenuate(
+                AttenuationRequest {
+                    readable_roots: child_roots,
+                    writable_roots: BTreeSet::new(),
+                    exec_binaries: BTreeSet::from(["python".to_string()]),
+                    network: NetworkPolicy::DenyAll,
+                    ttl_seconds: 30,
+                    request_binding: None,
+                },
+                now,
+            )
+            .unwrap();
+
+        // Compact token (no per-root Datalog check duplication).
+        assert!(
+            child.token().len() < 20_000,
+            "token too large: {} bytes",
+            child.token().len()
+        );
+
+        let start = std::time::Instant::now();
+        let verified = child
+            .verify_and_decode_with_key(root.root_public_key())
+            .unwrap();
+        let elapsed = start.elapsed();
+
+        assert_eq!(verified.permissions().readable_roots().len(), 200);
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "verification too slow at N=200: {elapsed:?}"
+        );
     }
 
     proptest! {

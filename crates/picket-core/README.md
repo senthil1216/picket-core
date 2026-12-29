@@ -44,11 +44,13 @@ persists each record, and stores a trusted checkpoint separately.
 ```rust
 use picket_core::{audit::{chain_entry, verify_chain, AuditEvent}, Utc, Uuid};
 
-let first = chain_entry([0; 32], Utc::now(), AuditEvent::RootMinted {
-    task_id: Uuid::new_v4(),
-})?;
+let task_id = Uuid::new_v4();
+let first = chain_entry([0; 32], Utc::now(), AuditEvent::RootMinted { task_id })?;
 let next = chain_entry(first.entry_hash, Utc::now(), AuditEvent::ToolAllowed {
+    task_id,
     tool_name: "fs_read".into(),
+    target: Some("/project/docs/guide.md".into()),
+    nonce: None,
 })?;
 verify_chain(&[first, next])?;
 # Ok::<(), picket_core::audit::AuditError>(())
@@ -69,7 +71,12 @@ verify_chain(&[first, next])?;
 - `audit::verify_chain` checks record integrity and adjacent links. Detecting
   replacement of the entire log or truncation requires an external checkpoint.
 
-## Trust boundary for 0.1
+## Trust boundary for 0.2
+
+Note: `0.2.0` introduces `AUDIT_FORMAT_VERSION = 2` (`format_version`, `task_id`,
+`target`, and `nonce` on `AuditEntry`/`AuditEvent`) and is not wire-compatible
+with persisted `0.1.0` audit logs. Prefer `authorize_with_key` / `verify_with_key`
+with the host-retained root public key at dispatch boundaries.
 
 The only untrusted input is the proposed tool request. Use a trusted clock
 and operator-authored policy. The host selects the correct grant for each task.

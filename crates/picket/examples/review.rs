@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
 
     for (label, request) in proposals {
-        match reviewer.authorize(&request, Utc::now(), None)? {
+        match reviewer.authorize_with_key(root.root_public_key(), &request, Utc::now(), None)? {
             Decision::Allow => println!("ALLOW  {label}"),
             Decision::Deny { reason } => println!("DENY   {label} ({reason})"),
         }

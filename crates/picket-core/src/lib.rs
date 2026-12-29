@@ -13,9 +13,10 @@ pub mod pdp;
 pub mod pep;
 
 pub use capability::{
-    AttenuationRequest, CapabilityError, ChildCapability, RequestBinding, RootCapability,
+    AttenuationRequest, CapabilityError, ChildCapability, PermissionSet, RequestBinding,
+    RootCapability,
 };
-pub use chrono::Utc;
+pub use chrono::{DateTime, Utc};
 pub use manifest::{ExecPolicy, FilesystemPolicy, NetworkPolicy, TaskManifest};
 pub use pdp::{Decision, ToolRequest};
 pub use pep::VerificationError;
@@ -52,19 +53,40 @@ impl ChildCapability {
     /// policy without executing the tool. Supply a trusted clock and the same
     /// nonce used at delegation. For an unbound child, pass `None`.
     ///
+    /// This convenience method verifies against the root public key carried on
+    /// `self` and is only safe when the caller exclusively holds capabilities
+    /// minted in-process from its own trusted root. Prefer
+    /// [`Self::authorize_with_key`] with the host-retained root public key at
+    /// dispatch boundaries.
+    ///
     /// Dispatch only on `Ok(Decision::Allow)`. A verification error or a policy
     /// denial must stop the call. The caller owns replay prevention.
     pub fn authorize(
         &self,
         request: &ToolRequest,
-        now: chrono::DateTime<Utc>,
+        now: DateTime<Utc>,
+        nonce: Option<Uuid>,
+    ) -> Result<Decision, VerificationError> {
+        self.authorize_with_key(self.root_public_key(), request, now, nonce)
+    }
+
+    /// Verify using an explicit host-trusted root public key, clock, and
+    /// optional nonce, then evaluate policy without executing the tool.
+    ///
+    /// Prefer this over [`Self::authorize`] at dispatch boundaries so a
+    /// self-minted capability signed under a different key is rejected.
+    pub fn authorize_with_key(
+        &self,
+        trusted_root_public_key: &[u8],
+        request: &ToolRequest,
+        now: DateTime<Utc>,
         nonce: Option<Uuid>,
     ) -> Result<Decision, VerificationError> {
         let actual = nonce
             .map(|n| request_binding_for(request, n))
             .transpose()
             .map_err(|_| VerificationError::RequestBindingMismatch)?;
-        let verified = pep::verify(self, now, actual.as_ref())?;
+        let verified = pep::verify_with_key(self, trusted_root_public_key, now, actual.as_ref())?;
         Ok(pdp::decide(verified.permissions(), request))
     }
 }

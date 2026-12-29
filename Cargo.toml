@@ -20,7 +20,7 @@ repository = "https://github.com/senthil1216/picket-core"
 rust-version = "1.88"
 
 [workspace.dependencies]
-picket-core = { path = "crates/picket-core", version = "0.1.0" }
+picket-core = { path = "crates/picket-core", version = "0.2.0" }
 anyhow = "1"
 biscuit-auth = "5"
 blake3 = "1"
