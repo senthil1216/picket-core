@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # demo/run.sh
-# One-command helper for the full Warden demo experience.
+# One-command helper for the full Picket demo experience.
 # Handles listener in background, runs contrast, captures bundle.
 #
 # Usage:
@@ -15,7 +15,7 @@ MODE=${1:-contrast}
 BUNDLE_DIR="demo/artifacts/$(date +%Y-%m-%d_%H%M%S)"
 mkdir -p "$BUNDLE_DIR"
 
-echo "=== Warden Demo Run ($MODE) ==="
+echo "=== Picket Demo Run ($MODE) ==="
 echo "Artifacts will be saved to $BUNDLE_DIR"
 
 # Ensure listener is available (start in background if doing contrast)
@@ -27,7 +27,7 @@ fi
 
 case "$MODE" in
   contrast)
-    cargo run -p warden-demo -- contrast 2>&1 | tee "$BUNDLE_DIR/contrast.log"
+    make demo-contrast 2>&1 | tee "$BUNDLE_DIR/contrast.log"
     ;;
   clean)
     make demo-clean 2>&1 | tee "$BUNDLE_DIR/clean.log"

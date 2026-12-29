@@ -1,5 +1,8 @@
 # Development
 
+Start with `cargo run --locked -p picket --example review` for the self-contained library demo.
+See [release checks](RELEASING.md) for testing both packages outside the workspace.
+
 ## Prerequisites
 
 - Rust 1.88. The repository includes `rust-toolchain.toml`.
@@ -11,7 +14,7 @@
 cargo fmt --all
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-cargo check --locked -p warden-sandbox --features linux-containment
+cargo check --locked -p picket-sandbox --features linux-containment
 ```
 
 ### Demo harness
@@ -64,7 +67,7 @@ The "main" ruleset currently enforces (matching and extending the previous branc
 
 Bypass is not granted to admins by default (enforced for everyone).
 
-**Live configuration:** https://github.com/senthil1216/attenuate-agent/settings/rules
+**Live configuration:** https://github.com/senthil1216/picket-core/settings/rules
 
 **Note:** Classic branch protection is not used; rulesets are the source of truth for these policies.
 
@@ -74,4 +77,4 @@ See the status line at the top of `README.md` and `docs/NEXT_STEPS.md` for the l
 
 High-level:
 - Capability engine (P0–P2), multi-turn `Principal` + `Orchestrator::run_principal` loop (P3.5), and demo harness are complete.
-- `sandbox` crate remains a no-op stub (Linux Landlock + seccomp containment is planned as defense-in-depth only).
+- `sandbox` crate remains an error-returning stub (Linux Landlock + seccomp containment is planned as defense-in-depth only).

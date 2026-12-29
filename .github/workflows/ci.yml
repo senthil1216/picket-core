@@ -19,4 +19,19 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
       - name: Linux containment feature
-        run: cargo check --locked -p warden-sandbox --features linux-containment
+        run: cargo check --locked -p picket-sandbox --features linux-containment
+      - name: Public API documentation
+        run: cargo doc --locked --no-deps -p picket-core -p picket
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.88
+      - name: Build both release archives
+        run: cargo +stable package --locked -p picket-core -p picket
+      - name: Run the packaged example outside this workspace
+        run: sh scripts/check-packages.sh

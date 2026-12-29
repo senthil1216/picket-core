@@ -2,15 +2,22 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// A record linked to its predecessor. Persist the entries in insertion order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {
+    /// Unique identifier of the audit record.
     pub id: Uuid,
+    /// UTC time supplied by the host.
     pub timestamp: DateTime<Utc>,
+    /// Policy event recorded at this position.
     pub event: AuditEvent,
+    /// Digest of the preceding record or the initial chain seed.
     pub previous_hash: [u8; 32],
+    /// Digest over this entry and its link to the preceding record.
     pub entry_hash: [u8; 32],
 }
 
+/// Lifecycle events the host can record without storing raw tool payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuditEvent {
     RootMinted { task_id: Uuid },
@@ -38,6 +45,7 @@ impl std::fmt::Display for AuditEvent {
     }
 }
 
+/// Location of the first invalid link or record in a supplied sequence.
 #[derive(Debug, thiserror::Error)]
 pub enum AuditError {
     #[error("audit chain is broken at entry {index}")]
@@ -46,6 +54,7 @@ pub enum AuditError {
     HashMismatch { index: usize },
 }
 
+/// Create an entry with a fresh ID. Use an all-zero previous hash for the first entry.
 pub fn chain_entry(
     previous_hash: [u8; 32],
     timestamp: DateTime<Utc>,
@@ -63,6 +72,7 @@ pub fn chain_entry(
     })
 }
 
+/// Check hashes and adjacent links. Compare against a trusted checkpoint separately.
 pub fn verify_chain(entries: &[AuditEntry]) -> Result<(), AuditError> {
     for (index, entry) in entries.iter().enumerate() {
         let expected_hash =

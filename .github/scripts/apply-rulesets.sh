@@ -18,7 +18,7 @@
 
 set -euo pipefail
 
-REPO="senthil1216/attenuate-agent"
+REPO="senthil1216/picket-core"
 RULESETS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../rulesets" && pwd)"
 
 if ! command -v gh >/dev/null 2>&1; then

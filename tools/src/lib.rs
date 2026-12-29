@@ -1,10 +1,11 @@
+pub use picket_core::request_binding_for;
+use picket_core::ChildCapability;
+use picket_core::VerificationError;
+use picket_core::{Decision, ToolRequest};
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::path::PathBuf;
 use uuid::Uuid;
-use warden_capability::{hash_tool_arguments, ChildCapability, RequestBinding};
-use warden_pdp::{decide, Decision, ToolRequest};
-use warden_pep::{verify, VerificationError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
@@ -23,37 +24,9 @@ pub fn authorize_only(
     request: ToolRequest,
     nonce: Option<Uuid>,
 ) -> Result<(), ToolError> {
-    let actual_binding = nonce
-        .map(|nonce| request_binding_for(&request, nonce))
-        .transpose()?;
-    let verified = verify(capability, chrono::Utc::now(), actual_binding.as_ref())?;
-    match decide(verified.permissions(), &request) {
+    match capability.authorize(&request, chrono::Utc::now(), nonce)? {
         Decision::Allow => Ok(()),
         Decision::Deny { reason } => Err(ToolError::Denied(reason)),
-    }
-}
-
-pub fn request_binding_for(
-    request: &ToolRequest,
-    nonce: Uuid,
-) -> Result<RequestBinding, serde_json::Error> {
-    let tool_name = tool_name(request).to_string();
-    let canonical_arguments = serde_json::to_vec(request)?;
-    let argument_hash = hash_tool_arguments(&tool_name, &canonical_arguments, nonce);
-
-    Ok(RequestBinding {
-        tool_name,
-        argument_hash,
-        nonce,
-    })
-}
-
-fn tool_name(request: &ToolRequest) -> &'static str {
-    match request {
-        ToolRequest::Read { .. } => "fs_read",
-        ToolRequest::Write { .. } => "fs_write",
-        ToolRequest::Exec { .. } => "exec",
-        ToolRequest::Network => "network",
     }
 }
 
@@ -183,10 +156,10 @@ pub fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use picket_core::capability::{AttenuationRequest, RootCapability};
+    use picket_core::manifest::{ExecPolicy, FilesystemPolicy, NetworkPolicy, TaskManifest};
     use std::collections::BTreeSet;
     use std::path::PathBuf;
-    use warden_capability::{AttenuationRequest, RootCapability};
-    use warden_manifest::{ExecPolicy, FilesystemPolicy, NetworkPolicy, TaskManifest};
 
     fn bound_read_capability(request: &ToolRequest, nonce: Uuid) -> ChildCapability {
         let now = chrono::Utc::now();

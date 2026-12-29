@@ -1,34 +1,45 @@
+use crate::capability::PermissionSet;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use warden_capability::PermissionSet;
 
+/// Optional checks for overly broad read grants.
 pub mod linter;
 
+/// The fields checked by policy. Only the binary name is checked for exec,
+/// and a write decision covers its path, not the contents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum ToolRequest {
+    /// Read the named file.
     Read { path: String },
+    /// Create or update the named file.
     Write { path: String },
+    /// Request the named executable.
     Exec { binary: String },
+    /// Request direct network access.
     Network,
 }
 
+/// A policy outcome. Only an explicit allow permits dispatch.
+#[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
+    /// The host may proceed with this operation.
     Allow,
+    /// Stop and return the reason to the trusted host.
     Deny { reason: String },
 }
 
+/// Evaluate an already verified permission set. This does not check expiration
+/// or request bindings. Prefer [ChildCapability::authorize](crate::ChildCapability::authorize).
 pub fn decide(permissions: &PermissionSet, request: &ToolRequest) -> Decision {
     match request {
         ToolRequest::Read { path } if permissions.allows_read(Path::new(path)) => Decision::Allow,
         ToolRequest::Write { path } if permissions.allows_write(Path::new(path)) => Decision::Allow,
         ToolRequest::Exec { binary } if permissions.allows_exec(binary) => Decision::Allow,
         ToolRequest::Network => match permissions.network() {
-            warden_capability::NetworkPolicy::DenyAll => Decision::Deny {
+            crate::capability::NetworkPolicy::DenyAll => Decision::Deny {
                 reason: "network policy denies all egress".to_string(),
-            },
-            _ => Decision::Deny {
-                reason: "network policy is not explicitly allowed".to_string(),
             },
         },
         ToolRequest::Read { .. } => Decision::Deny {
@@ -46,11 +57,11 @@ pub fn decide(permissions: &PermissionSet, request: &ToolRequest) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capability::{NetworkPolicy, RootCapability};
+    use crate::manifest::{ExecPolicy, FilesystemPolicy, TaskManifest};
     use proptest::prelude::*;
     use std::path::PathBuf;
     use uuid::Uuid;
-    use warden_capability::{NetworkPolicy, RootCapability};
-    use warden_manifest::{ExecPolicy, FilesystemPolicy, TaskManifest};
 
     fn root_manifest() -> TaskManifest {
         TaskManifest {
@@ -112,7 +123,7 @@ mod tests {
         #[test]
         fn write_outside_roots_is_denied(suffix in "[a-z]{1,12}") {
             let perms = permissions();
-            let path = format!("/repo/{suffix}");
+            let path = format!("/repo/src-other/{suffix}");
             let decision = decide(&perms, &ToolRequest::Write { path });
             prop_assert!(is_deny(&decision));
         }

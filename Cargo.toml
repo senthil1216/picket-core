@@ -1,12 +1,10 @@
 [workspace]
+default-members = ["crates/picket-core", "crates/picket"]
 members = [
+    "crates/picket-core",
+    "crates/picket",
     "agent",
-    "audit",
-    "capability",
     "demo",
-    "manifest",
-    "pdp",
-    "pep",
     "sandbox",
     "tools",
 ]
@@ -18,10 +16,11 @@ resolver = "2"
 [workspace.package]
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/senthil1216/attenuate-agent"
+repository = "https://github.com/senthil1216/picket-core"
 rust-version = "1.88"
 
 [workspace.dependencies]
+picket-core = { path = "crates/picket-core", version = "0.1.0" }
 anyhow = "1"
 biscuit-auth = "5"
 blake3 = "1"

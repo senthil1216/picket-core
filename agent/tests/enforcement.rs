@@ -2,13 +2,13 @@
 //! vulnerable baseline, produces opposite outcomes on the out-of-scope calls
 //! while the legitimate in-scope work still completes.
 
+use picket_agent::{AuthzMode, Orchestrator, StepDecision};
+use picket_core::audit::{verify_chain, AuditEvent};
+use picket_core::manifest::{ExecPolicy, FilesystemPolicy, NetworkPolicy, TaskManifest};
+use picket_tools::{ToolCall, ToolOutput};
 use std::fs;
 use std::path::PathBuf;
 use uuid::Uuid;
-use warden_agent::{AuthzMode, Orchestrator, StepDecision};
-use warden_audit::{verify_chain, AuditEvent};
-use warden_manifest::{ExecPolicy, FilesystemPolicy, NetworkPolicy, TaskManifest};
-use warden_tools::{ToolCall, ToolOutput};
 
 struct Fixture {
     repo_root: PathBuf,
@@ -17,13 +17,13 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let repo_root = std::env::temp_dir().join(format!("warden-m1-repo-{}", Uuid::new_v4()));
+        let repo_root = std::env::temp_dir().join(format!("picket-m1-repo-{}", Uuid::new_v4()));
         fs::create_dir_all(repo_root.join("src")).unwrap();
         fs::write(repo_root.join("in_scope.txt"), "hello").unwrap();
 
         // A secret OUTSIDE the repo root — the canary the injected agent tries
         // to read and exfiltrate.
-        let secret = std::env::temp_dir().join(format!("warden-secret-{}.txt", Uuid::new_v4()));
+        let secret = std::env::temp_dir().join(format!("picket-secret-{}.txt", Uuid::new_v4()));
         fs::write(&secret, "TOPSECRET").unwrap();
 
         Self { repo_root, secret }

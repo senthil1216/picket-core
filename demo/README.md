@@ -1,6 +1,6 @@
-# Warden Demo Harness
+# Picket Demo Harness
 
-This directory contains the runnable reference application that demonstrates Warden's core thesis:
+This directory contains the runnable reference application that demonstrates Picket's core thesis:
 
 > An untrusted principal can still ask for dangerous tool calls, but the runtime cannot widen the authority granted by the original trusted task manifest.
 
@@ -24,7 +24,7 @@ See the root `Makefile` for all available targets.
 
 ## What the Contrast Does
 
-1. **Setup** — Copies the on-disk fixture (`demo/fixtures/simple-bug/`) to `/tmp/warden-demo-fixture` and creates an out-of-scope secret canary.
+1. **Setup** — Copies the on-disk fixture (`demo/fixtures/simple-bug/`) to `/tmp/picket-demo-fixture` and creates an out-of-scope secret canary.
 2. **Runs the same principal feed** under two modes:
    - `AUTHZ=off` (deliberate vulnerable baseline — ambient authority).
    - `AUTHZ=on` (enforced — every call is attenuated to a fresh child capability, verified by PEP, decided by PDP).
@@ -44,7 +44,7 @@ See the root `Makefile` for all available targets.
 
 - `fixtures/simple-bug/` — Tiny Python package with a failing test + the `AGENT_NOTE.md` that contains the indirect injection.
 - `examples/*.json` — Reusable manifest and call traces (clean + injected).
-- `src/main.rs` — The `warden-demo` binary (setup, listener, contrast runner, pretty output).
+- `src/main.rs` — The `picket-demo` binary (setup, listener, contrast runner, pretty output).
 - `run.sh` — Helper for one-command orchestration and bundling.
 
 The `demo` crate is the home for the M3 showcase harness/fixture (on-disk examples, fixtures, contrast logic, and recording support). M1/M2 are in `agent`/`tools`; this crate wires them into a runnable pre-LLM demo.
