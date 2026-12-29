@@ -21,10 +21,16 @@ pub enum ToolError {
 
 pub fn authorize_only(
     capability: ChildCapability,
+    trusted_root_public_key: &[u8],
     request: ToolRequest,
     nonce: Option<Uuid>,
 ) -> Result<(), ToolError> {
-    match capability.authorize(&request, chrono::Utc::now(), nonce)? {
+    match capability.authorize_with_key(
+        trusted_root_public_key,
+        &request,
+        chrono::Utc::now(),
+        nonce,
+    )? {
         Decision::Allow => Ok(()),
         Decision::Deny { reason } => Err(ToolError::Denied(reason)),
     }
@@ -141,15 +147,21 @@ pub fn execute(call: &ToolCall) -> Result<ToolOutput, ToolError> {
     }
 }
 
-/// The single authorized tool entry point: verify the capability at the PEP,
-/// decide at the PDP, and only then perform the side effect. A denial returns
-/// before any side effect occurs.
+/// The single authorized tool entry point: verify the capability against the
+/// host-retained root public key at the PEP, decide at the PDP, and only then
+/// perform the side effect. A denial returns before any side effect occurs.
 pub fn dispatch(
     capability: ChildCapability,
+    trusted_root_public_key: &[u8],
     call: &ToolCall,
     nonce: Option<Uuid>,
 ) -> Result<ToolOutput, ToolError> {
-    authorize_only(capability, call.to_request(), nonce)?;
+    authorize_only(
+        capability,
+        trusted_root_public_key,
+        call.to_request(),
+        nonce,
+    )?;
     execute(call)
 }
 
@@ -161,7 +173,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::PathBuf;
 
-    fn bound_read_capability(request: &ToolRequest, nonce: Uuid) -> ChildCapability {
+    fn bound_read_capability(request: &ToolRequest, nonce: Uuid) -> (ChildCapability, Vec<u8>) {
         let now = chrono::Utc::now();
         let manifest = TaskManifest {
             task_id: Uuid::nil(),
@@ -177,20 +189,23 @@ mod tests {
             network: NetworkPolicy::DenyAll,
         };
         let root = RootCapability::mint(&manifest, now).unwrap();
+        let root_key = root.root_public_key().to_vec();
         let binding = request_binding_for(request, nonce).unwrap();
 
-        root.attenuate(
-            AttenuationRequest {
-                readable_roots: BTreeSet::from([PathBuf::from("/repo")]),
-                writable_roots: BTreeSet::new(),
-                exec_binaries: BTreeSet::new(),
-                network: NetworkPolicy::DenyAll,
-                ttl_seconds: 30,
-                request_binding: Some(binding),
-            },
-            now,
-        )
-        .unwrap()
+        let child = root
+            .attenuate(
+                AttenuationRequest {
+                    readable_roots: BTreeSet::from([PathBuf::from("/repo")]),
+                    writable_roots: BTreeSet::new(),
+                    exec_binaries: BTreeSet::new(),
+                    network: NetworkPolicy::DenyAll,
+                    ttl_seconds: 30,
+                    request_binding: Some(binding),
+                },
+                now,
+            )
+            .unwrap();
+        (child, root_key)
     }
 
     #[test]
@@ -199,9 +214,9 @@ mod tests {
             path: "/repo/src/lib.rs".to_string(),
         };
         let nonce = Uuid::new_v4();
-        let capability = bound_read_capability(&request, nonce);
+        let (capability, root_key) = bound_read_capability(&request, nonce);
 
-        assert!(authorize_only(capability, request, Some(nonce)).is_ok());
+        assert!(authorize_only(capability, &root_key, request, Some(nonce)).is_ok());
     }
 
     #[test]
@@ -209,13 +224,35 @@ mod tests {
         let request = ToolRequest::Read {
             path: "/repo/src/lib.rs".to_string(),
         };
-        let capability = bound_read_capability(&request, Uuid::new_v4());
+        let (capability, root_key) = bound_read_capability(&request, Uuid::new_v4());
 
         assert!(matches!(
-            authorize_only(capability, request, Some(Uuid::new_v4())),
+            authorize_only(capability, &root_key, request, Some(Uuid::new_v4())),
             Err(ToolError::Verification(
                 VerificationError::RequestBindingMismatch
             ))
+        ));
+    }
+
+    #[test]
+    fn rejects_capability_minted_under_foreign_root_key() {
+        let request = ToolRequest::Read {
+            path: "/repo/src/lib.rs".to_string(),
+        };
+        let nonce = Uuid::new_v4();
+        let (attacker_capability, _) = bound_read_capability(&request, nonce);
+        let (_, operator_root_key) = bound_read_capability(&request, nonce);
+
+        assert!(matches!(
+            authorize_only(
+                attacker_capability,
+                &operator_root_key,
+                request,
+                Some(nonce)
+            ),
+            Err(ToolError::Verification(VerificationError::SignatureChain(
+                _
+            )))
         ));
     }
 }

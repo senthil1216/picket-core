@@ -5,7 +5,7 @@
 Biscuit provides offline-attenuable, verifiable tokens with a built-in Datalog-like fact system. We use it for:
 
 - Root minting from the trusted manifest.
-- Append-only child creation: Rust's `validate_attenuation` prevents invalid blocks from being minted, and every Biscuit block embeds Datalog `check if` rules over expiry, read/write roots, exec allowlists, network policy, and request bindings so any appended block can only narrow authority even if the raw token crosses a trust boundary.
+- Append-only child creation: Rust's `validate_attenuation` prevents invalid blocks from being minted; every Biscuit block embeds an O(1) `blake3` block-digest commitment plus expiry, network, and binding `check if` rules evaluated in a single authorizer run, followed by monotonic block-by-block narrowing verification on decode so any appended block can only narrow authority even if the raw token crosses a trust boundary.
 - Cryptographic binding of request-specific facts (tool name + blake3(arg hash) + nonce) so that a child token is bound to one exact invocation.
 
 However, the actual *policy decision* (is this ToolRequest allowed under the current permission set?) is performed in Rust (`pdp::decide`) over the `PermissionSet` that was extracted from the latest biscuit block.

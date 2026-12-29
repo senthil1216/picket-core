@@ -53,6 +53,12 @@ impl ChildCapability {
     /// policy without executing the tool. Supply a trusted clock and the same
     /// nonce used at delegation. For an unbound child, pass `None`.
     ///
+    /// This convenience method verifies against the root public key carried on
+    /// `self` and is only safe when the caller exclusively holds capabilities
+    /// minted in-process from its own trusted root. Prefer
+    /// [`Self::authorize_with_key`] with the host-retained root public key at
+    /// dispatch boundaries.
+    ///
     /// Dispatch only on `Ok(Decision::Allow)`. A verification error or a policy
     /// denial must stop the call. The caller owns replay prevention.
     pub fn authorize(
@@ -66,6 +72,9 @@ impl ChildCapability {
 
     /// Verify using an explicit host-trusted root public key, clock, and
     /// optional nonce, then evaluate policy without executing the tool.
+    ///
+    /// Prefer this over [`Self::authorize`] at dispatch boundaries so a
+    /// self-minted capability signed under a different key is rejected.
     pub fn authorize_with_key(
         &self,
         trusted_root_public_key: &[u8],

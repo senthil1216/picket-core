@@ -1,6 +1,6 @@
 # Picket demo threat model
 
-For the release library see [Picket Core’s trust boundary](../crates/picket-core/README.md#trust-boundary-for-01). The demo assumes a trusted local host, stable paths and enforced mode.
+For the release library see [Picket Core’s trust boundary](../crates/picket-core/README.md#trust-boundary-for-02). The demo assumes a trusted local host, stable paths and enforced mode.
 
 **Picket** is a capability-based authorization framework whose core claim is *structural*: given an intact runtime, no sequence of outputs from an untrusted principal (LLM, plugin, external command, etc.) can cause a tool action outside the bounds of the original task-granted capability, because the operation that would permit widening authority does not exist in the capability algebra.
 

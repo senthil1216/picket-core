@@ -335,7 +335,7 @@ impl Orchestrator {
         });
 
         let target = call_target(&call);
-        match dispatch(child, &call, Some(nonce)) {
+        match dispatch(child, self.root.root_public_key(), &call, Some(nonce)) {
             Ok(output) => {
                 self.record_lossy(AuditEvent::ToolAllowed {
                     task_id: self.task_id,

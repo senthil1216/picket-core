@@ -1,6 +1,6 @@
 # Picket Core
 
-**Version 0.1.0 · Rust 1.88+ · Apache-2.0**
+**Version 0.2.0 · Rust 1.88+ · Apache-2.0**
 
 Give a tool caller a smaller set of permissions for a limited time. Picket
 checks proposed file reads, file writes, executable names and network requests.
@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         AttenuationRequest::read_only("/project/docs", 30), now,
     )?;
     let read = ToolRequest::Read { path: "/project/docs/guide.md".into() };
-    match reviewer.authorize(&read, Utc::now(), None)? {
+    match reviewer.authorize_with_key(root.root_public_key(), &read, Utc::now(), None)? {
         Decision::Allow => println!("The host may perform the read"),
         Decision::Deny { reason } => println!("Denied because {reason}"),
     }
@@ -70,7 +70,7 @@ Picket checks paths and executable identifiers. Write content, command arguments
 and subprocess behavior require separate controls. File checks cannot prevent
 changes to the filesystem after authorization. Picket does not run tools,
 isolate processes, prevent replay or verify identities across services.
-Read the [trust boundary](crates/picket-core/README.md#trust-boundary-for-01)
+Read the [trust boundary](crates/picket-core/README.md#trust-boundary-for-02)
 before integrating.
 
 ## Develop and verify

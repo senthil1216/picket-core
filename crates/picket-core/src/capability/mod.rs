@@ -238,16 +238,29 @@ impl PermissionSet {
 
     /// Return `true` when every permission in `self` is contained within `parent`.
     ///
-    /// Both permission sets must already contain canonicalized roots (as produced
-    /// by [`PermissionSet::from_manifest`] or capability minting/attenuation).
+    /// Returns `false` if any root in `self` or `parent` is relative, contains
+    /// `.` or `..` components, or fails canonicalization (for example, a
+    /// `PermissionSet` deserialized from untrusted input).
     pub fn is_subset_of(&self, parent: &PermissionSet) -> bool {
-        self.readable_roots
+        let Ok(child_read) = checked_paths(&self.readable_roots) else {
+            return false;
+        };
+        let Ok(parent_read) = checked_paths(&parent.readable_roots) else {
+            return false;
+        };
+        let Ok(child_write) = checked_paths(&self.writable_roots) else {
+            return false;
+        };
+        let Ok(parent_write) = checked_paths(&parent.writable_roots) else {
+            return false;
+        };
+
+        child_read
             .iter()
-            .all(|p| is_under_any_root(p, &parent.readable_roots))
-            && self
-                .writable_roots
+            .all(|p| is_under_any_root(p, &parent_read))
+            && child_write
                 .iter()
-                .all(|p| is_under_any_root(p, &parent.writable_roots))
+                .all(|p| is_under_any_root(p, &parent_write))
             && self.exec_binaries.is_subset(&parent.exec_binaries)
             && network_is_narrower(parent.network, self.network)
     }
@@ -560,7 +573,7 @@ where
         .collect()
 }
 
-fn checked_path(path: &Path) -> Result<PathBuf, CapabilityError> {
+pub(crate) fn checked_path(path: &Path) -> Result<PathBuf, CapabilityError> {
     if !path.is_absolute()
         || path
             .components()
@@ -596,11 +609,11 @@ fn resolve_existing_ancestor(path: &Path) -> Option<PathBuf> {
     }
 }
 
-fn is_under_any_root(path: &Path, roots: &BTreeSet<PathBuf>) -> bool {
-    roots.iter().any(|root| path.starts_with(root))
+pub(crate) fn is_under_any_root(path: &Path, roots: &BTreeSet<PathBuf>) -> bool {
+    path.ancestors().any(|ancestor| roots.contains(ancestor))
 }
 
-fn network_is_narrower(parent: NetworkPolicy, requested: NetworkPolicy) -> bool {
+pub(crate) fn network_is_narrower(parent: NetworkPolicy, requested: NetworkPolicy) -> bool {
     match (parent, requested) {
         (NetworkPolicy::DenyAll, NetworkPolicy::DenyAll) => true,
     }
@@ -1019,6 +1032,114 @@ mod tests {
         assert!(narrow.permissions().is_subset_of(root.permissions()));
         assert!(root.permissions().is_subset_of(root.permissions()));
         assert!(!root.permissions().is_subset_of(narrow.permissions()));
+    }
+
+    #[test]
+    fn is_subset_of_rejects_deserialized_non_canonical_paths() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let root = RootCapability::mint(&root_manifest(), now).unwrap();
+
+        let crafted: PermissionSet = serde_json::from_str(
+            r#"{"readable_roots":["/repo/../etc"],"writable_roots":[],"exec_binaries":[],"network":"DenyAll"}"#,
+        )
+        .unwrap();
+        assert!(!crafted.is_subset_of(root.permissions()));
+        assert!(!root.permissions().is_subset_of(&crafted));
+    }
+
+    #[test]
+    fn appended_block_poisoning_earlier_block_id_is_rejected() {
+        use biscuit_auth::builder::{fact, int, string, BlockBuilder};
+        use biscuit_auth::Biscuit;
+
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let root = RootCapability::mint(&root_manifest(), now).unwrap();
+        let child = root
+            .attenuate(attenuation_request(&["/repo/pkg"], &[], &[], 30), now)
+            .unwrap();
+
+        let public_key = parse_public_key(child.root_public_key()).unwrap();
+        let biscuit = Biscuit::from(child.token(), public_key).unwrap();
+
+        // Attacker appends block 2 that tries to poison block 1 with `/` so
+        // block 2's own `/` would appear to narrow block 1.
+        let mut poison = BlockBuilder::new();
+        poison
+            .add_fact(fact("read_root", &[int(1), string("/")]))
+            .unwrap();
+        poison
+            .add_fact(fact(
+                "expires_at",
+                &[int(2), string(&(now + Duration::seconds(20)).to_rfc3339())],
+            ))
+            .unwrap();
+        poison
+            .add_fact(fact("read_root", &[int(2), string("/")]))
+            .unwrap();
+        poison
+            .add_fact(fact("network", &[int(2), string("deny_all")]))
+            .unwrap();
+        let tampered_bytes = biscuit.append(poison).unwrap().to_vec().unwrap();
+
+        assert!(biscuit_codec::verify_signature(&tampered_bytes, public_key).is_ok());
+        assert!(biscuit_codec::decode_state(&tampered_bytes, public_key).is_err());
+    }
+
+    #[test]
+    fn many_roots_verify_quickly_with_compact_token() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let mut roots: Vec<PathBuf> = (0..200)
+            .map(|i| PathBuf::from(format!("/repo/pkg_{i:03}")))
+            .collect();
+        roots.insert(0, PathBuf::from("/repo"));
+
+        let manifest = TaskManifest {
+            task_id: Uuid::nil(),
+            repo_root: PathBuf::from("/repo"),
+            ttl_seconds: 60,
+            filesystem: FilesystemPolicy {
+                readable_roots: roots.clone(),
+                writable_roots: vec![],
+            },
+            exec: ExecPolicy {
+                allowed_binaries: vec!["python".to_string()],
+            },
+            network: NetworkPolicy::DenyAll,
+        };
+        let root = RootCapability::mint(&manifest, now).unwrap();
+        let child_roots: BTreeSet<PathBuf> = roots.into_iter().skip(1).collect();
+        let child = root
+            .attenuate(
+                AttenuationRequest {
+                    readable_roots: child_roots,
+                    writable_roots: BTreeSet::new(),
+                    exec_binaries: BTreeSet::from(["python".to_string()]),
+                    network: NetworkPolicy::DenyAll,
+                    ttl_seconds: 30,
+                    request_binding: None,
+                },
+                now,
+            )
+            .unwrap();
+
+        // Compact token (no per-root Datalog check duplication).
+        assert!(
+            child.token().len() < 20_000,
+            "token too large: {} bytes",
+            child.token().len()
+        );
+
+        let start = std::time::Instant::now();
+        let verified = child
+            .verify_and_decode_with_key(root.root_public_key())
+            .unwrap();
+        let elapsed = start.elapsed();
+
+        assert_eq!(verified.permissions().readable_roots().len(), 200);
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "verification too slow at N=200: {elapsed:?}"
+        );
     }
 
     proptest! {

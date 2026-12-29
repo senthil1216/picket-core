@@ -1,12 +1,15 @@
-use biscuit_auth::builder::{self, fact, int, string, BlockBuilder, Check, CheckKind, Term};
+use biscuit_auth::builder::{fact, int, string, BlockBuilder, Check};
 use biscuit_auth::{Authorizer, AuthorizerLimits, Biscuit, KeyPair, PublicKey};
 use chrono::{DateTime, Utc};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
 
-use super::{checked_path, NetworkPolicy, PermissionSet, RequestBinding};
+use super::{
+    checked_path, is_under_any_root, network_is_narrower, NetworkPolicy, PermissionSet,
+    RequestBinding,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CodecError {
@@ -73,13 +76,23 @@ pub(crate) struct DecodedState {
     pub block_id: i64,
 }
 
+#[derive(Debug)]
+struct BlockSnapshot {
+    readable_roots: BTreeSet<PathBuf>,
+    writable_roots: BTreeSet<PathBuf>,
+    exec_binaries: BTreeSet<String>,
+    network: NetworkPolicy,
+    expires_at: DateTime<Utc>,
+    request_binding: Option<RequestBinding>,
+}
+
 pub(crate) fn decode_state(
     token_bytes: &[u8],
     root_public_key: PublicKey,
 ) -> Result<DecodedState, CodecError> {
     let biscuit = Biscuit::from(token_bytes, root_public_key)?;
     let block_count = biscuit.block_count();
-    let expected_block_id = i64::try_from(block_count.saturating_sub(1))
+    let max_block_id = i64::try_from(block_count.saturating_sub(1))
         .map_err(|_| CodecError::InvalidValue("block_id"))?;
 
     let mut authorizer = new_authorizer(&biscuit)?;
@@ -93,209 +106,201 @@ pub(crate) fn decode_state(
     let task_id =
         Uuid::parse_str(&task_id_rows[0].0).map_err(|_| CodecError::InvalidValue("task_id"))?;
 
-    let expires_rows: Vec<(i64, String)> =
-        authorizer.query_all("data($id, $val) <- expires_at($id, $val)")?;
-    if expires_rows
-        .iter()
-        .any(|(id, _)| *id < 0 || *id > expected_block_id)
-    {
-        return Err(CodecError::AttenuationViolated);
-    }
-    let latest_expires: Vec<String> = expires_rows
-        .into_iter()
-        .filter(|(id, _)| *id == expected_block_id)
-        .map(|(_, v)| v)
-        .collect();
-    if latest_expires.len() != 1 {
-        return Err(CodecError::MissingFact("expires_at"));
-    }
-    let expires_at = DateTime::parse_from_rfc3339(&latest_expires[0])
-        .map_err(|_| CodecError::InvalidValue("expires_at"))?
-        .with_timezone(&Utc);
-
-    let read_rows: Vec<(i64, String)> =
-        authorizer.query_all("data($id, $val) <- read_root($id, $val)")?;
-    let mut readable_roots = BTreeSet::new();
-    for (_, raw) in read_rows
-        .into_iter()
-        .filter(|(id, _)| *id == expected_block_id)
-    {
-        let p = PathBuf::from(&raw);
-        checked_path(&p).map_err(|_| CodecError::InvalidValue("read_root"))?;
-        readable_roots.insert(p);
-    }
-
-    let write_rows: Vec<(i64, String)> =
-        authorizer.query_all("data($id, $val) <- write_root($id, $val)")?;
-    let mut writable_roots = BTreeSet::new();
-    for (_, raw) in write_rows
-        .into_iter()
-        .filter(|(id, _)| *id == expected_block_id)
-    {
-        let p = PathBuf::from(&raw);
-        checked_path(&p).map_err(|_| CodecError::InvalidValue("write_root"))?;
-        writable_roots.insert(p);
-    }
-
-    let exec_rows: Vec<(i64, String)> =
-        authorizer.query_all("data($id, $val) <- exec_binary($id, $val)")?;
-    let exec_binaries: BTreeSet<String> = exec_rows
-        .into_iter()
-        .filter(|(id, _)| *id == expected_block_id)
-        .map(|(_, v)| v)
-        .collect();
-
-    let network_rows: Vec<(i64, String)> =
-        authorizer.query_all("data($id, $val) <- network($id, $val)")?;
-    let latest_network: Vec<String> = network_rows
-        .into_iter()
-        .filter(|(id, _)| *id == expected_block_id)
-        .map(|(_, v)| v)
-        .collect();
-    if latest_network.len() != 1 {
-        return Err(CodecError::MissingFact("network"));
-    }
-    let network = parse_network(&latest_network[0])?;
-
-    let binding_tool_rows: Vec<(i64, String)> =
-        authorizer.query_all("data($id, $val) <- binding_tool($id, $val)")?;
-    let latest_binding_tools: Vec<String> = binding_tool_rows
-        .into_iter()
-        .filter(|(id, _)| *id == expected_block_id)
-        .map(|(_, v)| v)
-        .collect();
-    if latest_binding_tools.len() > 1 {
-        return Err(CodecError::AttenuationViolated);
-    }
-
-    let request_binding = if let Some(tool_name) = latest_binding_tools.into_iter().next() {
-        let hash_rows: Vec<(i64, String)> =
-            authorizer.query_all("data($id, $val) <- binding_arg_hash($id, $val)")?;
-        let latest_hashes: Vec<String> = hash_rows
-            .into_iter()
-            .filter(|(id, _)| *id == expected_block_id)
-            .map(|(_, v)| v)
-            .collect();
-        if latest_hashes.len() != 1 {
-            return Err(CodecError::MissingFact("binding_arg_hash"));
-        }
-        let argument_hash =
-            decode_hex32(&latest_hashes[0]).ok_or(CodecError::InvalidValue("binding_arg_hash"))?;
-
-        let nonce_rows: Vec<(i64, String)> =
-            authorizer.query_all("data($id, $val) <- binding_nonce($id, $val)")?;
-        let latest_nonces: Vec<String> = nonce_rows
-            .into_iter()
-            .filter(|(id, _)| *id == expected_block_id)
-            .map(|(_, v)| v)
-            .collect();
-        if latest_nonces.len() != 1 {
-            return Err(CodecError::MissingFact("binding_nonce"));
-        }
-        let nonce = Uuid::parse_str(&latest_nonces[0])
-            .map_err(|_| CodecError::InvalidValue("binding_nonce"))?;
-        Some(RequestBinding {
-            tool_name,
-            argument_hash,
-            nonce,
-        })
-    } else {
-        None
-    };
-
-    // Cryptographically enforce monotonic attenuation using every block's
-    // embedded Biscuit `check if` rules. Any appended block attempting to
-    // widen expiry, paths, executables, network, or alter/drop a binding fails
-    // an earlier block's Datalog check here.
-    verify_block_checks(
-        &biscuit,
-        expires_at,
-        request_binding.as_ref(),
-        &readable_roots,
-        &writable_roots,
-        &exec_binaries,
-        network,
+    // Collect all block-tagged facts in one authorizer pass and verify every
+    // block_id lies within `0..block_count`.
+    let expires_map = collect_unique_per_block(
+        authorizer.query_all("data($id, $val) <- expires_at($id, $val)")?,
+        max_block_id,
+        "expires_at",
+    )?;
+    let network_map = collect_unique_per_block(
+        authorizer.query_all("data($id, $val) <- network($id, $val)")?,
+        max_block_id,
+        "network",
+    )?;
+    let read_map = collect_set_per_block(
+        authorizer.query_all("data($id, $val) <- read_root($id, $val)")?,
+        max_block_id,
+    )?;
+    let write_map = collect_set_per_block(
+        authorizer.query_all("data($id, $val) <- write_root($id, $val)")?,
+        max_block_id,
+    )?;
+    let exec_map = collect_set_per_block(
+        authorizer.query_all("data($id, $val) <- exec_binary($id, $val)")?,
+        max_block_id,
+    )?;
+    let binding_tool_map = collect_unique_per_block(
+        authorizer.query_all("data($id, $val) <- binding_tool($id, $val)")?,
+        max_block_id,
+        "binding_tool",
+    )?;
+    let binding_hash_map = collect_unique_per_block(
+        authorizer.query_all("data($id, $val) <- binding_arg_hash($id, $val)")?,
+        max_block_id,
+        "binding_arg_hash",
+    )?;
+    let binding_nonce_map = collect_unique_per_block(
+        authorizer.query_all("data($id, $val) <- binding_nonce($id, $val)")?,
+        max_block_id,
+        "binding_nonce",
     )?;
 
-    let permissions =
-        PermissionSet::from_codec(readable_roots, writable_roots, exec_binaries, network);
+    // Reconstruct every block 0..=max_block_id and validate its paths.
+    let mut blocks = Vec::with_capacity(block_count);
+    for id in 0..=max_block_id {
+        let expires_str = expires_map
+            .get(&id)
+            .ok_or(CodecError::MissingFact("expires_at"))?;
+        let expires_at = DateTime::parse_from_rfc3339(expires_str)
+            .map_err(|_| CodecError::InvalidValue("expires_at"))?
+            .with_timezone(&Utc);
+
+        let network_str = network_map
+            .get(&id)
+            .ok_or(CodecError::MissingFact("network"))?;
+        let network = parse_network(network_str)?;
+
+        let mut readable_roots = BTreeSet::new();
+        if let Some(raws) = read_map.get(&id) {
+            for raw in raws {
+                let p = PathBuf::from(raw);
+                checked_path(&p).map_err(|_| CodecError::InvalidValue("read_root"))?;
+                readable_roots.insert(p);
+            }
+        }
+
+        let mut writable_roots = BTreeSet::new();
+        if let Some(raws) = write_map.get(&id) {
+            for raw in raws {
+                let p = PathBuf::from(raw);
+                checked_path(&p).map_err(|_| CodecError::InvalidValue("write_root"))?;
+                writable_roots.insert(p);
+            }
+        }
+
+        let exec_binaries = exec_map.get(&id).cloned().unwrap_or_default();
+
+        let request_binding = match binding_tool_map.get(&id) {
+            Some(tool_name) => {
+                let hash_hex = binding_hash_map
+                    .get(&id)
+                    .ok_or(CodecError::MissingFact("binding_arg_hash"))?;
+                let argument_hash =
+                    decode_hex32(hash_hex).ok_or(CodecError::InvalidValue("binding_arg_hash"))?;
+                let nonce_str = binding_nonce_map
+                    .get(&id)
+                    .ok_or(CodecError::MissingFact("binding_nonce"))?;
+                let nonce = Uuid::parse_str(nonce_str)
+                    .map_err(|_| CodecError::InvalidValue("binding_nonce"))?;
+                Some(RequestBinding {
+                    tool_name: tool_name.clone(),
+                    argument_hash,
+                    nonce,
+                })
+            }
+            None => {
+                if binding_hash_map.contains_key(&id) || binding_nonce_map.contains_key(&id) {
+                    return Err(CodecError::AttenuationViolated);
+                }
+                None
+            }
+        };
+
+        blocks.push(BlockSnapshot {
+            readable_roots,
+            writable_roots,
+            exec_binaries,
+            network,
+            expires_at,
+            request_binding,
+        });
+    }
+
+    // Single O(1) Biscuit authorizer run:
+    // Every block `k` embeds an O(1) Biscuit `check if` committing to the blake3
+    // digest of block `k`'s exact facts, plus expiry/network/binding checks.
+    // Because Biscuit isolates each block's checks from later blocks' facts, a
+    // later block cannot spoof facts tagged with an earlier block's id without
+    // failing that earlier block's digest check here.
+    let latest = blocks.last().ok_or(CodecError::MissingFact("expires_at"))?;
+    verify_token_checks_once(&biscuit, &blocks, latest)?;
+
+    // Now that every block 0..=max_block_id is cryptographically authenticated,
+    // verify strict monotonic narrowing across every consecutive block transition
+    // in O(N * depth * log M) Rust time.
+    for window in blocks.windows(2) {
+        let prev = &window[0];
+        let next = &window[1];
+        if !block_narrows(prev, next) {
+            return Err(CodecError::AttenuationViolated);
+        }
+    }
+
+    let final_block = blocks.pop().ok_or(CodecError::MissingFact("expires_at"))?;
+    let permissions = PermissionSet::from_codec(
+        final_block.readable_roots,
+        final_block.writable_roots,
+        final_block.exec_binaries,
+        final_block.network,
+    );
 
     Ok(DecodedState {
         task_id,
         permissions,
-        expires_at,
-        request_binding,
-        block_id: expected_block_id,
+        expires_at: final_block.expires_at,
+        request_binding: final_block.request_binding,
+        block_id: max_block_id,
     })
 }
 
 fn new_authorizer(biscuit: &Biscuit) -> Result<Authorizer, CodecError> {
     let mut authorizer = biscuit.authorizer()?;
-    // The Datalog authorizer's default wall-clock budget is 1ms, and it is
-    // consumed cumulatively across queries. Under load (CI runners, or
-    // `verify_and_decode`) sequential queries can exceed it and fail spuriously.
-    // Relax only the timer; keep fact/iteration caps at their defaults.
+    // Bounded total verification budget (single authorizer run per decode,
+    // avoiding both Biscuit's 1ms CI flake and unbounded per-root probing).
     authorizer.set_limits(AuthorizerLimits {
-        max_time: Duration::from_secs(5),
+        max_time: Duration::from_millis(500),
         ..Default::default()
     });
     Ok(authorizer)
 }
 
-fn verify_block_checks(
+fn verify_token_checks_once(
     biscuit: &Biscuit,
-    expires_at: DateTime<Utc>,
-    binding: Option<&RequestBinding>,
-    readable_roots: &BTreeSet<PathBuf>,
-    writable_roots: &BTreeSet<PathBuf>,
-    exec_binaries: &BTreeSet<String>,
-    network: NetworkPolicy,
-) -> Result<(), CodecError> {
-    // Always verify expiry and binding immutability across all blocks even when
-    // all permission sets are empty.
-    authorize_probe(biscuit, expires_at, binding, "meta", "")?;
-
-    for path in readable_roots {
-        let s = path.to_str().ok_or(CodecError::InvalidValue("read_root"))?;
-        authorize_probe(biscuit, expires_at, binding, "read", s)?;
-    }
-
-    for path in writable_roots {
-        let s = path
-            .to_str()
-            .ok_or(CodecError::InvalidValue("write_root"))?;
-        authorize_probe(biscuit, expires_at, binding, "write", s)?;
-    }
-
-    for binary in exec_binaries {
-        authorize_probe(biscuit, expires_at, binding, "exec", binary)?;
-    }
-
-    match network {
-        NetworkPolicy::DenyAll => {}
-    }
-
-    Ok(())
-}
-
-fn authorize_probe(
-    biscuit: &Biscuit,
-    expires_at: DateTime<Utc>,
-    binding: Option<&RequestBinding>,
-    op: &str,
-    target: &str,
+    blocks: &[BlockSnapshot],
+    latest: &BlockSnapshot,
 ) -> Result<(), CodecError> {
     let mut authorizer = new_authorizer(biscuit)?;
+
+    for (idx, block) in blocks.iter().enumerate() {
+        let block_id = i64::try_from(idx).map_err(|_| CodecError::InvalidValue("block_id"))?;
+        let digest = compute_block_digest(
+            block_id,
+            &block.readable_roots,
+            &block.writable_roots,
+            &block.exec_binaries,
+            block.network,
+            block.expires_at,
+            block.request_binding.as_ref(),
+        )?;
+        authorizer.add_fact(fact(
+            "picket_block_digest",
+            &[int(block_id), string(&digest)],
+        ))?;
+    }
+
     authorizer.add_fact(fact(
         "picket_proposed_expiry",
         &[
-            int(expires_at.timestamp()),
-            int(i64::from(expires_at.timestamp_subsec_nanos())),
+            int(latest.expires_at.timestamp()),
+            int(i64::from(latest.expires_at.timestamp_subsec_nanos())),
         ],
     ))?;
-    authorizer.add_fact(fact("picket_check_op", &[string(op)]))?;
-    authorizer.add_fact(fact("picket_check_target", &[string(target)]))?;
-    if let Some(b) = binding {
+    authorizer.add_fact(fact(
+        "picket_proposed_network",
+        &[string(network_to_str(latest.network))],
+    ))?;
+    if let Some(b) = &latest.request_binding {
         authorizer.add_fact(fact(
             "picket_check_binding",
             &[
@@ -305,11 +310,75 @@ fn authorize_probe(
             ],
         ))?;
     }
+
     authorizer.allow()?;
     authorizer
         .authorize()
         .map(|_| ())
         .map_err(|_| CodecError::AttenuationViolated)
+}
+
+fn block_narrows(prev: &BlockSnapshot, next: &BlockSnapshot) -> bool {
+    if next.expires_at > prev.expires_at {
+        return false;
+    }
+    if !next
+        .readable_roots
+        .iter()
+        .all(|p| is_under_any_root(p, &prev.readable_roots))
+    {
+        return false;
+    }
+    if !next
+        .writable_roots
+        .iter()
+        .all(|p| is_under_any_root(p, &prev.writable_roots))
+    {
+        return false;
+    }
+    if !next.exec_binaries.is_subset(&prev.exec_binaries) {
+        return false;
+    }
+    if !network_is_narrower(prev.network, next.network) {
+        return false;
+    }
+    if let Some(prev_binding) = &prev.request_binding {
+        if next.request_binding.as_ref() != Some(prev_binding) {
+            return false;
+        }
+    }
+    true
+}
+
+fn collect_unique_per_block(
+    rows: Vec<(i64, String)>,
+    max_block_id: i64,
+    field: &'static str,
+) -> Result<BTreeMap<i64, String>, CodecError> {
+    let mut map = BTreeMap::new();
+    for (id, val) in rows {
+        if id < 0 || id > max_block_id {
+            return Err(CodecError::AttenuationViolated);
+        }
+        if map.insert(id, val).is_some() {
+            return Err(CodecError::InvalidValue(field));
+        }
+    }
+    Ok(map)
+}
+
+fn collect_set_per_block(
+    rows: Vec<(i64, String)>,
+    max_block_id: i64,
+) -> Result<BTreeMap<i64, BTreeSet<String>>, CodecError> {
+    let mut map: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    for (id, val) in rows {
+        if id < 0 || id > max_block_id {
+            return Err(CodecError::AttenuationViolated);
+        }
+        map.entry(id).or_default().insert(val);
+    }
+    Ok(map)
 }
 
 fn populate_block(
@@ -319,7 +388,7 @@ fn populate_block(
     expires_at: DateTime<Utc>,
     binding: Option<&RequestBinding>,
 ) -> Result<(), CodecError> {
-    // 1. Typed facts describing this block's declared scope.
+    // 1. Typed facts describing this block's declared scope (no string formatting).
     block.add_fact(fact(
         "expires_at",
         &[int(block_id), string(&expires_at.to_rfc3339())],
@@ -353,19 +422,86 @@ fn populate_block(
         ))?;
     }
 
-    // 2. Cryptographic Biscuit `check if` rules enforced on every subsequent
-    //    block and at authorization time. Because Biscuit evaluates checks from
-    //    every block independently, an appended block can only narrow authority.
+    // 2. Constant-size O(1) Biscuit `check if` rules per block:
+    //    - Commit to this block's exact fact digest (prevents later blocks from
+    //      injecting facts tagged with this block's id).
+    //    - Enforce expiry, network, and immutable binding inside Biscuit itself.
+    let digest = compute_block_digest(
+        block_id,
+        permissions.readable_roots(),
+        permissions.writable_roots(),
+        permissions.exec_binaries(),
+        permissions.network(),
+        expires_at,
+        binding,
+    )?;
+    let mut digest_check: Check =
+        "check if picket_block_digest({id}, $d), $d == {digest}".try_into()?;
+    digest_check.set("id", block_id)?;
+    digest_check.set("digest", digest.as_str())?;
+    block.add_check(digest_check)?;
+
     add_expiry_check(block, expires_at)?;
-    add_path_check(block, "read", permissions.readable_roots_iter())?;
-    add_path_check(block, "write", permissions.writable_roots_iter())?;
-    add_exec_check(block, permissions.exec_binaries_iter())?;
     add_network_check(block, permissions.network())?;
     if let Some(b) = binding {
         add_binding_check(block, b)?;
     }
 
     Ok(())
+}
+
+fn compute_block_digest(
+    block_id: i64,
+    readable_roots: &BTreeSet<PathBuf>,
+    writable_roots: &BTreeSet<PathBuf>,
+    exec_binaries: &BTreeSet<String>,
+    network: NetworkPolicy,
+    expires_at: DateTime<Utc>,
+    binding: Option<&RequestBinding>,
+) -> Result<String, CodecError> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"picket.biscuit.block.v2");
+    hasher.update(&block_id.to_be_bytes());
+    hasher.update(&expires_at.timestamp().to_be_bytes());
+    hasher.update(&expires_at.timestamp_subsec_nanos().to_be_bytes());
+
+    hash_len(&mut hasher, readable_roots.len());
+    for p in readable_roots {
+        let s = p.to_str().ok_or(CodecError::InvalidValue("read_root"))?;
+        hash_str(&mut hasher, s);
+    }
+    hash_len(&mut hasher, writable_roots.len());
+    for p in writable_roots {
+        let s = p.to_str().ok_or(CodecError::InvalidValue("write_root"))?;
+        hash_str(&mut hasher, s);
+    }
+    hash_len(&mut hasher, exec_binaries.len());
+    for b in exec_binaries {
+        hash_str(&mut hasher, b);
+    }
+    hash_str(&mut hasher, network_to_str(network));
+    match binding {
+        Some(b) => {
+            hasher.update(&[1]);
+            hash_str(&mut hasher, &b.tool_name);
+            hasher.update(&b.argument_hash);
+            hasher.update(b.nonce.as_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+
+    Ok(encode_hex(hasher.finalize().as_bytes()))
+}
+
+fn hash_len(hasher: &mut blake3::Hasher, len: usize) {
+    hasher.update(&(len as u64).to_be_bytes());
+}
+
+fn hash_str(hasher: &mut blake3::Hasher, s: &str) {
+    hash_len(hasher, s.len());
+    hasher.update(s.as_bytes());
 }
 
 fn add_expiry_check(block: &mut BlockBuilder, expires_at: DateTime<Utc>) -> Result<(), CodecError> {
@@ -378,70 +514,10 @@ fn add_expiry_check(block: &mut BlockBuilder, expires_at: DateTime<Utc>) -> Resu
     Ok(())
 }
 
-fn add_path_check<'a>(
-    block: &mut BlockBuilder,
-    op: &'static str,
-    roots: impl Iterator<Item = &'a PathBuf>,
-) -> Result<(), CodecError> {
-    let mut skip: Check = "check if picket_check_op($o), $o != {op}".try_into()?;
-    skip.set("op", op)?;
-    let mut queries = skip.queries;
-
-    for root in roots {
-        let root_str = root.to_str().ok_or(CodecError::InvalidValue("path"))?;
-        if root_str == "/" {
-            let mut any_abs: Check =
-                "check if picket_check_op({op}), picket_check_target($p), $p.starts_with(\"/\")"
-                    .try_into()?;
-            any_abs.set("op", op)?;
-            queries.extend(any_abs.queries);
-        } else {
-            let normalized = root_str.trim_end_matches('/');
-            let mut exact: Check =
-                "check if picket_check_op({op}), picket_check_target($p), $p == {root}"
-                    .try_into()?;
-            exact.set("op", op)?;
-            exact.set("root", normalized)?;
-            queries.extend(exact.queries);
-
-            let prefix_str = format!("{normalized}/");
-            let mut prefix: Check =
-                "check if picket_check_op({op}), picket_check_target($p), $p.starts_with({prefix})"
-                    .try_into()?;
-            prefix.set("op", op)?;
-            prefix.set("prefix", prefix_str.as_str())?;
-            queries.extend(prefix.queries);
-        }
-    }
-
-    block.add_check(Check {
-        queries,
-        kind: CheckKind::One,
-    })?;
-    Ok(())
-}
-
-fn add_exec_check<'a>(
-    block: &mut BlockBuilder,
-    binaries: impl Iterator<Item = &'a str>,
-) -> Result<(), CodecError> {
-    let allowed: BTreeSet<Term> = binaries.map(string).collect();
-    if allowed.is_empty() {
-        block.add_check("check if picket_check_op($o), $o != \"exec\"")?;
-    } else {
-        let mut check: Check =
-            "check if picket_check_op($o), $o != \"exec\" or picket_check_op(\"exec\"), picket_check_target($b), {allowed}.contains($b)"
-                .try_into()?;
-        check.set("allowed", builder::set(allowed))?;
-        block.add_check(check)?;
-    }
-    Ok(())
-}
-
 fn add_network_check(block: &mut BlockBuilder, policy: NetworkPolicy) -> Result<(), CodecError> {
     match policy {
         NetworkPolicy::DenyAll => {
-            block.add_check("check if picket_check_op($o), $o != \"network\"")?;
+            block.add_check("check if picket_proposed_network(\"deny_all\")")?;
         }
     }
     Ok(())
