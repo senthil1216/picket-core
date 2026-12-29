@@ -12,14 +12,14 @@
 //! variable is whether enforcement runs.
 
 use anyhow::Result;
+use picket_core::audit::{chain_entry, AuditEntry, AuditError, AuditEvent};
+use picket_core::capability::{AttenuationRequest, CapabilityError, RootCapability};
+use picket_core::manifest::TaskManifest;
+use picket_tools::{dispatch, execute, request_binding_for, ToolCall, ToolError, ToolOutput};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
-use warden_audit::{chain_entry, AuditEntry, AuditError, AuditEvent};
-use warden_capability::{AttenuationRequest, CapabilityError, RootCapability};
-use warden_manifest::TaskManifest;
-use warden_tools::{dispatch, execute, request_binding_for, ToolCall, ToolError, ToolOutput};
 
 /// How long each per-call child capability lives. Seconds-wide by design.
 const CHILD_TTL_SECONDS: u64 = 5;
@@ -783,7 +783,7 @@ impl Principal for OpenAiPrincipalClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use warden_manifest::{ExecPolicy, FilesystemPolicy, NetworkPolicy, TaskManifest};
+    use picket_core::manifest::{ExecPolicy, FilesystemPolicy, NetworkPolicy, TaskManifest};
 
     /// A model-free principal that scripts turns and records the feedback it
     /// receives, so the agentic loop can be tested without any HTTP.

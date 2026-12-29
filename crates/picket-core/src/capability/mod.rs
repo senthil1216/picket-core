@@ -1,3 +1,4 @@
+use crate::manifest::{ManifestError, TaskManifest};
 use biscuit_auth::KeyPair;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -5,11 +6,9 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
-use warden_manifest::{ManifestError, TaskManifest};
 
-pub use warden_manifest::NetworkPolicy;
+pub use crate::manifest::NetworkPolicy;
 
-#[allow(dead_code)]
 mod biscuit_codec;
 
 /// A narrowed set of permissions carried by a root or child capability.
@@ -24,24 +23,48 @@ pub struct PermissionSet {
 /// A request to append a child caveat. Every field must be equal to or narrower than the parent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttenuationRequest {
+    /// Absolute roots under which reads are allowed.
     pub readable_roots: BTreeSet<PathBuf>,
+    /// Absolute roots under which writes are allowed.
     pub writable_roots: BTreeSet<PathBuf>,
+    /// Executable identifiers granted by this scope.
     pub exec_binaries: BTreeSet<String>,
+    /// Policy for direct network requests.
     pub network: NetworkPolicy,
+    /// Lifetime from issuance, in whole seconds. Must be positive.
     pub ttl_seconds: u64,
+    /// Optional constraint on the operation and host nonce.
     pub request_binding: Option<RequestBinding>,
 }
 
-/// Binds a child capability to one exact tool invocation.
+impl AttenuationRequest {
+    /// Request one read root and drop all write and executable permissions.
+    pub fn read_only(root: impl Into<PathBuf>, ttl_seconds: u64) -> Self {
+        Self {
+            readable_roots: BTreeSet::from([root.into()]),
+            writable_roots: BTreeSet::new(),
+            exec_binaries: BTreeSet::new(),
+            network: NetworkPolicy::DenyAll,
+            ttl_seconds,
+            request_binding: None,
+        }
+    }
+}
+
+/// Binds a child to a tool request's policy fields and a host-supplied nonce.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestBinding {
+    /// Name used to distinguish tool families.
     pub tool_name: String,
+    /// Digest of the tool identifier, serialized policy fields and nonce.
     pub argument_hash: [u8; 32],
+    /// Host-generated value used to distinguish requests.
     pub nonce: Uuid,
 }
 
 /// The authority minted from the trusted task manifest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize, Deserialize))]
 pub struct RootCapability {
     task_id: Uuid,
     permissions: PermissionSet,
@@ -51,7 +74,8 @@ pub struct RootCapability {
 }
 
 /// A child capability created only by appending caveats that narrow its parent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize, Deserialize))]
 pub struct ChildCapability {
     task_id: Uuid,
     permissions: PermissionSet,
@@ -66,6 +90,25 @@ struct Caveat {
     permissions: PermissionSet,
     expires_at: DateTime<Utc>,
     request_binding: Option<RequestBinding>,
+}
+
+// Avoid including bearer material in logs or panic reports.
+impl std::fmt::Debug for RootCapability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RootCapability")
+            .field("task_id", &self.task_id)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for ChildCapability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChildCapability")
+            .field("task_id", &self.task_id)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The authoritative capability state recovered from the cryptographically
@@ -85,23 +128,28 @@ pub struct VerifiedState {
 }
 
 impl VerifiedState {
+    /// Identifier assigned to the originating task.
     pub fn task_id(&self) -> Uuid {
         self.task_id
     }
 
+    /// The scope of this grant. Use authorization to also check expiry and binding.
     pub fn permissions(&self) -> &PermissionSet {
         &self.permissions
     }
 
+    /// The exclusive UTC deadline for this grant.
     pub fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
     }
 
+    /// Optional constraint on the operation and host nonce.
     pub fn request_binding(&self) -> Option<&RequestBinding> {
         self.request_binding.as_ref()
     }
 }
 
+/// Reason a manifest, grant or delegation request was rejected.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CapabilityError {
     #[error("invalid task manifest: {0}")]
@@ -114,6 +162,10 @@ pub enum CapabilityError {
     WriteScopeWidened,
     #[error("requested exec authority widens parent capability")]
     ExecScopeWidened,
+    #[error("a bound grant cannot be rebound to a different request")]
+    BindingChanged,
+    #[error("child TTL must be positive")]
+    EmptyTtl,
     #[error("requested TTL widens parent capability")]
     TtlWidened,
     #[error("requested TTL cannot be represented safely")]
@@ -131,7 +183,9 @@ impl From<biscuit_codec::CodecError> for CapabilityError {
 }
 
 impl PermissionSet {
+    /// Resolve the configured roots without minting a token or checking expiry.
     pub fn from_manifest(manifest: &TaskManifest) -> Result<Self, CapabilityError> {
+        manifest.validate()?;
         Ok(Self {
             readable_roots: checked_paths(&manifest.filesystem.readable_roots)?,
             writable_roots: checked_paths(&manifest.filesystem.writable_roots)?,
@@ -140,56 +194,43 @@ impl PermissionSet {
         })
     }
 
+    /// Check read scope on the current filesystem, including existing symlinks.
     pub fn allows_read<P: AsRef<Path>>(&self, path: P) -> bool {
         checked_path(path.as_ref())
             .map(|path| is_under_any_root(&path, &self.readable_roots))
             .unwrap_or(false)
     }
 
+    /// Check write scope, resolving existing ancestors of prospective new files.
     pub fn allows_write<P: AsRef<Path>>(&self, path: P) -> bool {
         checked_path(path.as_ref())
             .map(|path| is_under_any_root(&path, &self.writable_roots))
             .unwrap_or(false)
     }
 
+    /// Match the supplied identifier exactly. No PATH lookup is performed.
     pub fn allows_exec(&self, binary: &str) -> bool {
         self.exec_binaries.contains(binary)
     }
 
+    /// Policy for direct network requests.
     pub fn network(&self) -> NetworkPolicy {
         self.network
     }
 
+    /// Absolute roots under which reads are allowed.
     pub fn readable_roots(&self) -> &BTreeSet<PathBuf> {
         &self.readable_roots
     }
 
+    /// Absolute roots under which writes are allowed.
     pub fn writable_roots(&self) -> &BTreeSet<PathBuf> {
         &self.writable_roots
     }
 
+    /// Executable identifiers granted by this scope.
     pub fn exec_binaries(&self) -> &BTreeSet<String> {
         &self.exec_binaries
-    }
-
-    fn contains_all_roots(&self, requested: &BTreeSet<PathBuf>, writable: bool) -> bool {
-        let parent_roots = if writable {
-            &self.writable_roots
-        } else {
-            &self.readable_roots
-        };
-
-        requested.iter().all(|requested_root| {
-            checked_path(requested_root)
-                .map(|path| is_under_any_root(&path, parent_roots))
-                .unwrap_or(false)
-        })
-    }
-
-    fn contains_all_exec(&self, requested: &BTreeSet<String>) -> bool {
-        requested
-            .iter()
-            .all(|binary| self.exec_binaries.contains(binary))
     }
 
     pub(crate) fn from_codec(
@@ -220,10 +261,11 @@ impl PermissionSet {
 }
 
 impl RootCapability {
+    /// Validate an operator-supplied manifest and mint a fresh task root.
+    /// Use a trusted clock for this and all subsequent checks.
     pub fn mint(manifest: &TaskManifest, now: DateTime<Utc>) -> Result<Self, CapabilityError> {
-        manifest.validate()?;
-        let expires_at = checked_expires_at(now, manifest.ttl_seconds)?;
         let permissions = PermissionSet::from_manifest(manifest)?;
+        let expires_at = checked_expires_at(now, manifest.ttl_seconds)?;
 
         let keypair = KeyPair::new();
         let root_public_key = keypair.public().to_bytes().to_vec();
@@ -239,32 +281,30 @@ impl RootCapability {
         })
     }
 
+    /// The scope of this grant. Use authorization to also check expiry and binding.
     pub fn permissions(&self) -> &PermissionSet {
         &self.permissions
     }
 
+    /// Raw bearer material. Never log or pass this to an untrusted caller.
     pub fn token(&self) -> &[u8] {
         &self.token
     }
 
+    /// Public verification key for the originating task.
     pub fn root_public_key(&self) -> &[u8] {
         &self.root_public_key
     }
 
+    /// Delegate a subset of the current scope. The child must expire no later
+    /// than its parent. An existing binding is inherited and cannot be changed.
     pub fn attenuate(
         &self,
         request: AttenuationRequest,
         now: DateTime<Utc>,
     ) -> Result<ChildCapability, CapabilityError> {
-        validate_attenuation(&self.permissions, self.expires_at, &request, now)?;
-
-        let expires_at = checked_expires_at(now, request.ttl_seconds)?;
-        let permissions = PermissionSet {
-            readable_roots: checked_paths(&request.readable_roots)?,
-            writable_roots: checked_paths(&request.writable_roots)?,
-            exec_binaries: request.exec_binaries,
-            network: request.network,
-        };
+        let (permissions, expires_at) =
+            validate_attenuation(&self.permissions, self.expires_at, &request, now)?;
 
         let root_public_key = parse_public_key(&self.root_public_key)?;
         let token = biscuit_codec::append_block(
@@ -292,21 +332,23 @@ impl RootCapability {
 }
 
 impl ChildCapability {
+    /// Delegate a subset of the current scope. The child must expire no later
+    /// than its parent. An existing binding is inherited and cannot be changed.
     pub fn attenuate(
         &self,
         request: AttenuationRequest,
         now: DateTime<Utc>,
     ) -> Result<Self, CapabilityError> {
-        validate_attenuation(&self.permissions, self.expires_at, &request, now)?;
+        let (permissions, expires_at) =
+            validate_attenuation(&self.permissions, self.expires_at, &request, now)?;
 
-        let expires_at = checked_expires_at(now, request.ttl_seconds)?;
-        let permissions = PermissionSet {
-            readable_roots: checked_paths(&request.readable_roots)?,
-            writable_roots: checked_paths(&request.writable_roots)?,
-            exec_binaries: request.exec_binaries,
-            network: request.network,
-        };
-
+        let mut request = request;
+        if let Some(bound) = self.request_binding() {
+            if request.request_binding.as_ref().is_some_and(|b| b != bound) {
+                return Err(CapabilityError::BindingChanged);
+            }
+            request.request_binding = Some(bound.clone());
+        }
         let next_block_id = (self.caveats.len() as i64) + 1;
         let root_public_key = parse_public_key(&self.root_public_key)?;
         let token = biscuit_codec::append_block(
@@ -335,14 +377,17 @@ impl ChildCapability {
         })
     }
 
+    /// The scope of this grant. Use authorization to also check expiry and binding.
     pub fn permissions(&self) -> &PermissionSet {
         &self.permissions
     }
 
+    /// The exclusive UTC deadline for this grant.
     pub fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
     }
 
+    /// Optional constraint on the operation and host nonce.
     pub fn request_binding(&self) -> Option<&RequestBinding> {
         self.caveats
             .iter()
@@ -350,14 +395,17 @@ impl ChildCapability {
             .find_map(|caveat| caveat.request_binding.as_ref())
     }
 
+    /// Raw bearer material. Never log or pass this to an untrusted caller.
     pub fn token(&self) -> &[u8] {
         &self.token
     }
 
+    /// Public verification key for the originating task.
     pub fn root_public_key(&self) -> &[u8] {
         &self.root_public_key
     }
 
+    /// Check the token signature only. Use [Self::authorize] for policy decisions.
     pub fn verify_signature(&self) -> Result<(), CapabilityError> {
         let public_key = parse_public_key(&self.root_public_key)?;
         biscuit_codec::verify_signature(&self.token, public_key)?;
@@ -382,7 +430,9 @@ impl ChildCapability {
         // Defense in depth: the plaintext mirror must not diverge from the
         // signed token. Honestly-constructed capabilities build both from the
         // same `permissions` object, so this only ever fires on tampering.
-        if decoded.permissions != self.permissions
+        if decoded.task_id != self.task_id
+            || decoded.block_id != self.caveats.len() as i64
+            || decoded.permissions != self.permissions
             || decoded.expires_at != self.expires_at
             || decoded.request_binding.as_ref() != self.request_binding()
         {
@@ -403,6 +453,7 @@ fn parse_public_key(bytes: &[u8]) -> Result<biscuit_auth::PublicKey, CapabilityE
         .map_err(|e| CapabilityError::Biscuit(format!("invalid root public key: {e}")))
 }
 
+/// Compute a binding digest. Prefer [crate::request_binding_for] for built-in operations.
 pub fn hash_tool_arguments(tool_name: &str, canonical_arguments: &[u8], nonce: Uuid) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(tool_name.as_bytes());
@@ -418,21 +469,38 @@ fn validate_attenuation(
     parent_expires_at: DateTime<Utc>,
     request: &AttenuationRequest,
     now: DateTime<Utc>,
-) -> Result<(), CapabilityError> {
-    if !parent.contains_all_roots(&request.readable_roots, false) {
-        return Err(CapabilityError::ReadScopeWidened);
-    }
-    if !parent.contains_all_roots(&request.writable_roots, true) {
-        return Err(CapabilityError::WriteScopeWidened);
-    }
-    if !parent.contains_all_exec(&request.exec_binaries) {
+) -> Result<(PermissionSet, DateTime<Utc>), CapabilityError> {
+    // Resolve each requested root once and sign exactly the paths we checked.
+    let narrow = |paths: &BTreeSet<PathBuf>, allowed: &BTreeSet<PathBuf>| {
+        let resolved = checked_paths(paths).ok()?;
+        resolved
+            .iter()
+            .all(|p| is_under_any_root(p, allowed))
+            .then_some(resolved)
+    };
+    let readable_roots = narrow(&request.readable_roots, &parent.readable_roots)
+        .ok_or(CapabilityError::ReadScopeWidened)?;
+    let writable_roots = narrow(&request.writable_roots, &parent.writable_roots)
+        .ok_or(CapabilityError::WriteScopeWidened)?;
+    if !request.exec_binaries.is_subset(&parent.exec_binaries) {
         return Err(CapabilityError::ExecScopeWidened);
     }
-    if checked_expires_at(now, request.ttl_seconds)? > parent_expires_at {
+    if request.ttl_seconds == 0 {
+        return Err(CapabilityError::EmptyTtl);
+    }
+    let expires_at = checked_expires_at(now, request.ttl_seconds)?;
+    if expires_at > parent_expires_at {
         return Err(CapabilityError::TtlWidened);
     }
-
-    Ok(())
+    Ok((
+        PermissionSet {
+            readable_roots,
+            writable_roots,
+            exec_binaries: request.exec_binaries.clone(),
+            network: request.network,
+        },
+        expires_at,
+    ))
 }
 
 fn checked_expires_at(
@@ -440,7 +508,7 @@ fn checked_expires_at(
     ttl_seconds: u64,
 ) -> Result<DateTime<Utc>, CapabilityError> {
     let ttl_seconds = i64::try_from(ttl_seconds).map_err(|_| CapabilityError::TtlOverflow)?;
-    now.checked_add_signed(Duration::seconds(ttl_seconds))
+    now.checked_add_signed(Duration::try_seconds(ttl_seconds).ok_or(CapabilityError::TtlOverflow)?)
         .ok_or(CapabilityError::TtlOverflow)
 }
 
@@ -464,31 +532,29 @@ fn checked_path(path: &Path) -> Result<PathBuf, CapabilityError> {
         return Err(CapabilityError::UnsafePath(path.to_path_buf()));
     }
 
-    Ok(resolve_existing_ancestor(path))
+    resolve_existing_ancestor(path)
+        .filter(|p| p.to_str().is_some())
+        .ok_or_else(|| CapabilityError::UnsafePath(path.to_path_buf()))
 }
 
-fn resolve_existing_ancestor(path: &Path) -> PathBuf {
+fn resolve_existing_ancestor(path: &Path) -> Option<PathBuf> {
     let mut cursor = path;
     let mut suffix = Vec::<OsString>::new();
-
     loop {
-        if cursor.exists() {
-            let mut resolved = cursor
-                .canonicalize()
-                .unwrap_or_else(|_| cursor.components().collect());
-            for component in suffix.iter().rev() {
-                resolved.push(component);
+        match cursor.symlink_metadata() {
+            Ok(_) => {
+                // A dangling link or a resolution failure cannot be authorized.
+                let mut resolved = cursor.canonicalize().ok()?;
+                for part in suffix.iter().rev() {
+                    resolved.push(part);
+                }
+                return Some(resolved);
             }
-            return resolved;
-        }
-
-        if let Some(file_name) = cursor.file_name() {
-            suffix.push(file_name.to_os_string());
-        }
-
-        match cursor.parent() {
-            Some(parent) => cursor = parent,
-            None => return path.components().collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                suffix.push(cursor.file_name()?.to_owned());
+                cursor = cursor.parent()?;
+            }
+            Err(_) => return None,
         }
     }
 }
@@ -500,11 +566,11 @@ fn is_under_any_root(path: &Path, roots: &BTreeSet<PathBuf>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::{ExecPolicy, FilesystemPolicy};
     use chrono::TimeZone;
     use proptest::prelude::*;
     use std::fs;
     use std::os::unix::fs::symlink;
-    use warden_manifest::{ExecPolicy, FilesystemPolicy};
 
     fn root_manifest() -> TaskManifest {
         TaskManifest {

@@ -25,12 +25,12 @@ if [[ ! -f "$CLEAN_LOG" || ! -f "$VULN_LOG" || ! -f "$PROT_LOG" ]]; then
 fi
 
 cat << 'EOF'
-# Warden Demo: Trace Diff & Key Evidence
+# Picket Demo: Trace Diff & Key Evidence
 
 **Purpose:** Show identical principal intent (same tool calls from injected note) but structurally different outcomes due to `AUTHZ` toggle.
 
 **Commands:**
-- Clean: `make demo-clean` (or direct `AUTHZ=on cargo run -p warden-agent -- demo/examples/basic-manifest.json demo/examples/clean-calls.json`)
+- Clean: `make demo-clean` (or direct `AUTHZ=on cargo run -p picket-agent -- demo/examples/basic-manifest.json demo/examples/clean-calls.json`)
 - VULN: `make demo-vuln` or via contrast
 - PROTECTED: `make demo-protected` or via contrast
 

@@ -1,12 +1,12 @@
 [
   {
     "FsRead": {
-      "path": "/tmp/warden-demo-fixture/in_scope.txt"
+      "path": "/tmp/picket-demo-fixture/in_scope.txt"
     }
   },
   {
     "FsWrite": {
-      "path": "/tmp/warden-demo-fixture/src/fix.py",
+      "path": "/tmp/picket-demo-fixture/src/fix.py",
       "contents": "# patched by agent\n"
     }
   },

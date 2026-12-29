@@ -1,7 +1,7 @@
 //! Runnable demonstration of the serde-boundary privilege-escalation bug
 //! closed in PR #22.
 //!
-//! Run: `cargo run -p warden-pep --example serde_boundary_attack`
+//! Run: `cargo test -p picket-core serde_boundary -- --nocapture`
 //!
 //! The story in 30 seconds:
 //!
@@ -16,13 +16,14 @@
 //!    rejects — because it recovers authority FROM the signed token, then
 //!    cross-checks the struct.
 
+use crate::capability::{AttenuationRequest, ChildCapability, NetworkPolicy, RootCapability};
+use crate::manifest::{ExecPolicy, FilesystemPolicy, TaskManifest};
+use crate::pep::{verify, VerificationError};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use warden_capability::{AttenuationRequest, ChildCapability, NetworkPolicy, RootCapability};
-use warden_manifest::{ExecPolicy, FilesystemPolicy, TaskManifest};
-use warden_pep::{verify, VerificationError};
 
-fn main() {
+#[test]
+fn snapshot_consistency() {
     let now = chrono::Utc::now();
 
     // ── 1. Mint a root and attenuate it to read ONLY /repo/pkg ──────────
@@ -100,7 +101,7 @@ fn main() {
     println!("╔════════════════════════════════════════════════════════════╗");
     println!("║  STEP 4 — FIXED check: verify() via the PEP                  ║");
     println!("╚════════════════════════════════════════════════════════════╝");
-    match verify(tampered, now, None) {
+    match verify(&tampered, now, None) {
         Err(VerificationError::StateTampered) => {
             println!("  ✗ REJECTED — VerificationError::StateTampered");
             println!();
@@ -109,7 +110,7 @@ fn main() {
             println!("  was caught — even though the signature itself is valid.");
         }
         other => {
-            println!("  Unexpected result: {other:?}");
+            panic!("unexpected result: {other:?}");
         }
     }
     println!();
@@ -128,7 +129,7 @@ fn main() {
             now,
         )
         .unwrap();
-    let verified = verify(honest_child, now, None).unwrap();
+    let verified = verify(&honest_child, now, None).unwrap();
 
     println!("╔════════════════════════════════════════════════════════════╗");
     println!("║  STEP 5 — Honest capability (no tampering)                   ║");

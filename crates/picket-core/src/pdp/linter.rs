@@ -1,11 +1,13 @@
+use crate::capability::PermissionSet;
 use std::path::Path;
-use warden_capability::PermissionSet;
 
+/// A policy configuration the host should review.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LintFinding {
     AlwaysAllowRead { root: String },
 }
 
+/// Report broad read roots. Findings do not change the supplied policy.
 pub fn lint(permissions: &PermissionSet) -> Vec<LintFinding> {
     let mut findings = Vec::new();
 
@@ -23,10 +25,10 @@ pub fn lint(permissions: &PermissionSet) -> Vec<LintFinding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capability::{NetworkPolicy, RootCapability};
+    use crate::manifest::{ExecPolicy, FilesystemPolicy, TaskManifest};
     use std::path::PathBuf;
     use uuid::Uuid;
-    use warden_capability::{NetworkPolicy, RootCapability};
-    use warden_manifest::{ExecPolicy, FilesystemPolicy, TaskManifest};
 
     fn manifest_with_readable_roots(roots: Vec<PathBuf>) -> TaskManifest {
         TaskManifest {

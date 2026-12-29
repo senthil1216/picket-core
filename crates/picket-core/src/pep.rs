@@ -1,8 +1,9 @@
-use chrono::{DateTime, Utc};
-use warden_capability::{
+use crate::capability::{
     CapabilityError, ChildCapability, PermissionSet, RequestBinding, VerifiedState,
 };
+use chrono::{DateTime, Utc};
 
+/// A grant failed verification. The caller must stop before executing the tool.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum VerificationError {
     #[error("capability is expired")]
@@ -29,21 +30,26 @@ impl VerifiedCapability {
         self.state.permissions()
     }
 
+    /// The exclusive UTC deadline for this grant.
     pub fn expires_at(&self) -> DateTime<Utc> {
         self.state.expires_at()
     }
 
+    /// Optional constraint on the operation and host nonce.
     pub fn request_binding(&self) -> Option<&RequestBinding> {
         self.state.request_binding()
     }
 
+    /// Return the verified task, scope, expiry and binding together.
     pub fn state(&self) -> &VerifiedState {
         &self.state
     }
 }
 
+/// Recover and verify a local child grant against the host clock and binding.
+/// Use [ChildCapability::authorize] to also check the requested operation.
 pub fn verify(
-    capability: ChildCapability,
+    capability: &ChildCapability,
     now: DateTime<Utc>,
     actual_binding: Option<&RequestBinding>,
 ) -> Result<VerifiedCapability, VerificationError> {
@@ -72,13 +78,13 @@ pub fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capability::{AttenuationRequest, NetworkPolicy, RootCapability};
+    use crate::manifest::{ExecPolicy, FilesystemPolicy, TaskManifest};
     use biscuit_auth::KeyPair;
     use chrono::{Duration, TimeZone};
     use std::collections::BTreeSet;
     use std::path::PathBuf;
     use uuid::Uuid;
-    use warden_capability::{AttenuationRequest, NetworkPolicy, RootCapability};
-    use warden_manifest::{ExecPolicy, FilesystemPolicy, TaskManifest};
 
     fn manifest() -> TaskManifest {
         TaskManifest {
@@ -113,7 +119,7 @@ mod tests {
         let root = RootCapability::mint(&manifest(), now).unwrap();
         let child = root.attenuate(attenuation_request(), now).unwrap();
 
-        let verified = verify(child, now, None).unwrap();
+        let verified = verify(&child, now, None).unwrap();
         assert_eq!(verified.expires_at(), now + Duration::seconds(30));
     }
 
@@ -126,9 +132,9 @@ mod tests {
         let other_pubkey: [u8; 32] = KeyPair::new().public().to_bytes();
         let mut json = serde_json::to_value(&child).unwrap();
         json["root_public_key"] = serde_json::json!(other_pubkey.to_vec());
-        let tampered: warden_capability::ChildCapability = serde_json::from_value(json).unwrap();
+        let tampered: crate::capability::ChildCapability = serde_json::from_value(json).unwrap();
 
-        let err = verify(tampered, now, None).unwrap_err();
+        let err = verify(&tampered, now, None).unwrap_err();
         assert!(
             matches!(err, VerificationError::SignatureChain(_)),
             "expected SignatureChain error, got {err:?}"
@@ -162,13 +168,13 @@ mod tests {
 
         // The fixed path decodes the latest token block (which authorizes only
         // /repo/pkg), sees the divergence, and rejects the capability.
-        let err = verify(tampered.clone(), now, None).unwrap_err();
+        let err = verify(&tampered, now, None).unwrap_err();
         assert_eq!(err, VerificationError::StateTampered);
 
         // And the authoritative permissions the PDP would see come from the
         // token, never the tampered struct.
         let honest = root.attenuate(attenuation_request(), now).unwrap();
-        let verified = verify(honest, now, None).unwrap();
+        let verified = verify(&honest, now, None).unwrap();
         assert!(verified.permissions().allows_read("/repo/pkg/file"));
         assert!(!verified.permissions().allows_read("/repo/other"));
         assert!(!verified.permissions().allows_write("/repo/src/x"));
@@ -182,7 +188,7 @@ mod tests {
 
         let later = mint_time + Duration::seconds(31);
         assert_eq!(
-            verify(child, later, None).unwrap_err(),
+            verify(&child, later, None).unwrap_err(),
             VerificationError::Expired
         );
     }

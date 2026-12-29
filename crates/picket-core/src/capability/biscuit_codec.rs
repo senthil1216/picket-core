@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
 
-use crate::{NetworkPolicy, PermissionSet, RequestBinding};
+use super::{NetworkPolicy, PermissionSet, RequestBinding};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CodecError {
@@ -245,7 +245,6 @@ fn escape(s: &str) -> String {
 fn network_to_str(policy: NetworkPolicy) -> &'static str {
     match policy {
         NetworkPolicy::DenyAll => "deny_all",
-        _ => "deny_all",
     }
 }
 

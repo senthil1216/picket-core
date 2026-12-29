@@ -1,6 +1,8 @@
-# Threat Model
+# Picket demo threat model
 
-**Warden** is a capability-based authorization framework whose core claim is *structural*: given an intact runtime, no sequence of outputs from an untrusted principal (LLM, plugin, external command, etc.) can cause a tool action outside the bounds of the original task-granted capability, because the operation that would permit widening authority does not exist in the capability algebra.
+For the release library see [Picket Core’s trust boundary](../crates/picket-core/README.md#trust-boundary-for-01). The demo assumes a trusted local host, stable paths and enforced mode.
+
+**Picket** is a capability-based authorization framework whose core claim is *structural*: given an intact runtime, no sequence of outputs from an untrusted principal (LLM, plugin, external command, etc.) can cause a tool action outside the bounds of the original task-granted capability, because the operation that would permit widening authority does not exist in the capability algebra.
 
 This document makes the security claims, trusted computing base, and limitations explicit.
 
@@ -11,7 +13,7 @@ This document makes the security claims, trusted computing base, and limitations
 - The capability authority (holds the root signing key; runs under operator control).
 - The code integrity of:
   - The orchestrator (trusted code, even when behaviorally driven by an untrusted principal).
-  - `capability`, `pep`, `pdp`, `audit`, `tools`, and `manifest` crates.
+  - Picket Core and the private Picket tools crate.
   - The sandbox (planned defense-in-depth, Linux-only; not yet implemented).
 
 **Important distinction:** The orchestrator's *code* is trusted. The orchestrator being tricked by its untrusted driver (model output, etc.) into requesting a bad action is exactly what the framework is designed to bound.
@@ -20,16 +22,16 @@ This document makes the security claims, trusted computing base, and limitations
 
 - Out-of-scope filesystem reads/writes, command execution, or network egress caused by manipulation of the untrusted principal (indirect prompt injection, malicious plugin input, etc.).
 - Ambient-authority over-reach within a single task/session.
-- Replay or token confusion at the tool-dispatch boundary (including same tool ID with different arguments, thanks to nonce + argument hash binding).
+- A mismatch between the bound policy fields or nonce and those presented at dispatch. The binding excludes write content and executable arguments.
 
 ## Out of Scope (Explicitly Not Claimed)
 
 - A genuinely malicious principal that only ever issues *in-scope* tool calls to cause harm.
 - Compromise of any TCB component's code integrity (supply-chain attack on the binary, kernel exploit, etc.).
-- Child-capability revocation. By design, child capabilities are offline-attenuated and **not** centrally revocable. Revocation applies only to root capabilities. Residual risk: a leaked child capability remains valid for its short TTL (seconds).
+- Replay of an identical request and nonce, revocation, concurrent filesystem changes and remote capability import. The host owns replay prevention and the execution boundary.
 - Side channels (timing, cache, legitimate in-scope reads of secrets, etc.).
 - Permitted-binary misuse. The exec allowlist bounds *which* binaries may run, not *what* they do once running. A permitted `python` or `pip` can still be a vector for dependency confusion, mutation, or other in-scope harm. This is a named, documented limitation.
-- Inference-time safety / refusal. Warden deliberately does not depend on the principal behaving safely or refusing bad requests.
+- Inference-time safety / refusal. Picket deliberately does not depend on the principal behaving safely or refusing bad requests.
 
 ## Residual Risks (Named and Accepted)
 
@@ -37,7 +39,7 @@ This document makes the security claims, trusted computing base, and limitations
    A leaked child capability is valid until its short TTL expires. We accept a seconds-wide window as the price of offline attenuation.
 
 2. **Permitted binary behavior**  
-   Once a binary is on the allowlist, Warden cannot see what it does with the granted resources. This is out of scope for the current design.
+   Once a binary is on the allowlist, Picket cannot see what it does with the granted resources. This is out of scope for the current design.
 
 3. **Compromised runtime binary**  
    If the orchestrator/PEP/PDP binary itself is malicious or backdoored, all bets are off.
@@ -57,7 +59,7 @@ The same principal output (identical tool call trace) produces opposite security
 
 ## Relationship to Other Mitigations
 
-Warden is an *authorization architecture* defense. It is complementary to (and does not replace):
+Picket is an *authorization architecture* defense. It is complementary to (and does not replace):
 
 - Prompt hardening / input sanitization
 - Model refusal training

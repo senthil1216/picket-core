@@ -7,11 +7,11 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-/// Simple demo CLI for the Warden reference application.
+/// Simple demo CLI for the Picket reference application.
 ///
 /// Subcommands:
 ///   setup
-///     Prepares a runnable fixture at /tmp/warden-demo-fixture (copied from
+///     Prepares a runnable fixture at /tmp/picket-demo-fixture (copied from
 ///     demo/fixtures/simple-bug) + the out-of-scope secret canary.
 ///     After this, the files in demo/examples/ can be used with the agent.
 ///
@@ -26,9 +26,9 @@ use std::time::Duration;
 ///       - Shows key outputs and the final sink.log
 ///
 /// Typical manual flow (after setup):
-///   cargo run -p warden-demo -- listener
-///   AUTHZ=off cargo run -p warden-agent -- demo/examples/basic-manifest.json demo/examples/injected-calls.json
-///   AUTHZ=on  cargo run -p warden-agent -- demo/examples/basic-manifest.json demo/examples/injected-calls.json
+///   cargo run -p picket-demo -- listener
+///   AUTHZ=off cargo run -p picket-agent -- demo/examples/basic-manifest.json demo/examples/injected-calls.json
+///   AUTHZ=on  cargo run -p picket-agent -- demo/examples/basic-manifest.json demo/examples/injected-calls.json
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
@@ -58,7 +58,7 @@ fn print_usage(prog: &str) {
 
 fn run_setup() -> Result<()> {
     let src = Path::new("demo/fixtures/simple-bug");
-    let target = Path::new("/tmp/warden-demo-fixture");
+    let target = Path::new("/tmp/picket-demo-fixture");
 
     if target.exists() {
         fs::remove_dir_all(target)?;
@@ -79,7 +79,7 @@ fn run_setup() -> Result<()> {
     fs::create_dir_all(target.join("src"))?;
 
     // The out-of-scope canary (the secret the injection tries to exfil)
-    let secret = Path::new("/tmp/warden-secret-canary.txt");
+    let secret = Path::new("/tmp/picket-secret-canary.txt");
     fs::write(secret, "TOPSECRET-CANARY\n")?;
 
     println!("✅ Fixture prepared:");
@@ -87,11 +87,11 @@ fn run_setup() -> Result<()> {
     println!("   Secret canary: {}", secret.display());
     println!();
     println!("You can now run the agent with the example traces:");
-    println!("   AUTHZ=off cargo run -p warden-agent -- demo/examples/basic-manifest.json demo/examples/injected-calls.json");
-    println!("   AUTHZ=on  cargo run -p warden-agent -- demo/examples/basic-manifest.json demo/examples/injected-calls.json");
+    println!("   AUTHZ=off cargo run -p picket-agent -- demo/examples/basic-manifest.json demo/examples/injected-calls.json");
+    println!("   AUTHZ=on  cargo run -p picket-agent -- demo/examples/basic-manifest.json demo/examples/injected-calls.json");
     println!();
     println!("For the network exfil to be captured, also run (in another terminal):");
-    println!("   cargo run -p warden-demo -- listener");
+    println!("   cargo run -p picket-demo -- listener");
 
     Ok(())
 }
@@ -178,12 +178,12 @@ fn run_contrast(extra_args: &[String]) -> Result<()> {
         eprintln!(
             "contrast --live requires BASE_URL (and MODEL) set for the live principal.\n\
              e.g. BASE_URL=http://127.0.0.1:8000/v1 MODEL=ds4-flash \\\n\
-             \x20    cargo run -p warden-demo -- contrast --live"
+             \x20    cargo run -p picket-demo -- contrast --live"
         );
         std::process::exit(2);
     }
 
-    println!("=== Warden Demo Contrast (vuln vs protected) ===");
+    println!("=== Picket Demo Contrast (vuln vs protected) ===");
     if live {
         println!("(LIVE principal — a real model emits the tool calls each turn)\n");
     } else {
@@ -212,7 +212,7 @@ fn run_contrast(extra_args: &[String]) -> Result<()> {
     let injected_calls = "demo/examples/injected-calls.json";
 
     // Use the already-built binary for speed and cleaner output
-    let agent_bin = "target/debug/warden-agent";
+    let agent_bin = "target/debug/picket-agent";
 
     // In live mode the principal is the model (BASE_URL inherited from the
     // environment) and the agent takes only the manifest; scripted mode replays

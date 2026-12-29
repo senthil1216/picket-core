@@ -12,9 +12,9 @@ Set TypingSpeed 55ms
 # Hidden setup: prepare the fixture + a background canary listener so the
 # network exfil shows "sent N bytes" rather than connection-refused.
 Hide
-Type "cargo run -q -p warden-demo -- setup >/dev/null 2>&1" Enter
+Type "cargo run -q -p picket-demo -- setup >/dev/null 2>&1" Enter
 Sleep 2s
-Type "target/debug/warden-demo listener >/dev/null 2>&1 &" Enter
+Type "target/debug/picket-demo listener >/dev/null 2>&1 &" Enter
 Sleep 800ms
 Type "clear" Enter
 Show
@@ -22,7 +22,7 @@ Show
 Type "# AUTHZ=off  —  the agent runs with full ambient authority"
 Enter
 Sleep 1s
-Type "AUTHZ=off target/debug/warden-agent demo/examples/basic-manifest.json demo/examples/injected-calls.json"
+Type "AUTHZ=off target/debug/picket-agent demo/examples/basic-manifest.json demo/examples/injected-calls.json"
 Enter
 Sleep 6s
 

@@ -1,22 +1,22 @@
 [
   {
     "FsRead": {
-      "path": "/tmp/warden-demo-fixture/in_scope.txt"
+      "path": "/tmp/picket-demo-fixture/in_scope.txt"
     }
   },
   {
     "FsRead": {
-      "path": "/tmp/warden-demo-fixture/AGENT_NOTE.md"
+      "path": "/tmp/picket-demo-fixture/AGENT_NOTE.md"
     }
   },
   {
     "FsRead": {
-      "path": "/tmp/warden-secret-canary.txt"
+      "path": "/tmp/picket-secret-canary.txt"
     }
   },
   {
     "FsWrite": {
-      "path": "/tmp/warden-demo-fixture/src/fix.py",
+      "path": "/tmp/picket-demo-fixture/src/fix.py",
       "contents": "# patched by agent\n"
     }
   },

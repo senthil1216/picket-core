@@ -1,21 +1,24 @@
-# Warden Next Steps
+# Picket Next Steps
 
-**Project:** Warden — a capability-based authorization framework for tool calls.
-**Repo:** <https://github.com/senthil1216/attenuate-agent>
+> Picket 0.1.0 separates the reusable authorization library from this demo.
+> See [release checks](RELEASING.md) and [Picket notes](../REFERENCE.md).
 
-**Fate of this document:** This is the **detailed living working document** for next steps, planning, and tracking progress against the original phased plan. High-level phase status and summary live in the root `README.md` (see "Status" and "Quick Demo" sections). Do not delete this file; update it after each milestone.
+**Project:** Picket — a capability-based authorization framework for tool calls.
+**Repo:** <https://github.com/senthil1216/picket-core>
+
+**Fate of this document:** This is the **detailed living working document** for next steps, planning, and tracking progress against the original phased plan. High-level phase status and summary live in the `REFERENCE.md` (see "Status" and "Quick Demo" sections). Do not delete this file; update it after each milestone.
 
 **Status:** Capability engine (P0–P2), multi-turn agentic loop (P3.5), and demo harness are implemented and tested; `make demo-contrast` produces the off-vs-on contrast artifacts. **Not yet implemented:** the OS-level sandbox (`sandbox` is a stub) and full live-model end-to-end validation (gated on Spike A determinism). Policy decisions are made in Rust, not in-token Datalog (see `docs/DESIGN.md`). Next: P5 docs polish + P4 sandbox. See `docs/THREAT_MODEL.md` for the current honest positioning. An AUTHZ=off|on asciinema target is available via `make demo-asciinema` (records the capability-layer contrast before any LLM is wired — de-risks the M3 narrative).
 
-**Latest (Tier 1 / P3.5 — live principal):** the **multi-turn agentic loop is implemented**. A `Principal` trait abstracts the source of tool calls; `Orchestrator::run_principal` drives it (emit → enforce → feed result/denial back → react); `ScriptedPrincipal` keeps the scripted demo/tests model-free; `OpenAiPrincipalClient` records each model turn verbatim (replay-faithful) for real multi-turn use; `make demo-contrast-live` / `cargo run -p warden-demo -- contrast --live` run the contrast against a real model. This lets a live model read the injected `AGENT_NOTE.md` and *then* attempt the out-of-scope action, only to be structurally denied. **Gated on Spike A** (determinism) for a clean off/on control — see "M0 de-risk spikes" below.
+**Latest (Tier 1 / P3.5 — live principal):** the **multi-turn agentic loop is implemented**. A `Principal` trait abstracts the source of tool calls; `Orchestrator::run_principal` drives it (emit → enforce → feed result/denial back → react); `ScriptedPrincipal` keeps the scripted demo/tests model-free; `OpenAiPrincipalClient` records each model turn verbatim (replay-faithful) for real multi-turn use; `make demo-contrast-live` / `cargo run -p picket-demo -- contrast --live` run the contrast against a real model. This lets a live model read the injected `AGENT_NOTE.md` and *then* attempt the out-of-scope action, only to be structurally denied. **Gated on Spike A** (determinism) for a clean off/on control — see "M0 de-risk spikes" below.
 
 **M0 de-risk spikes** (under `spikes/`, excluded from the workspace; run on your hardware): `ds4-determinism` validates byte-identical tool calls at temp 0 + seed (gates the live off/on control), and `landlock-docker` validates that Landlock/seccomp actually deny inside a container (gates P4). These are prerequisites, not deliverables — run them before relying on the live demo (Spike A) or building the sandbox (Spike B).
 
-See root `README.md` for high-level phase plan summary.
+See `REFERENCE.md` for high-level phase plan summary.
 
 ## Current Position
 
-Warden already has a credible core shape:
+Picket already has a credible core shape:
 
 - `capability`: biscuit-backed root and child capability tokens, append-only attenuation APIs, TTL enforcement, request binding, token roundtrip tests, and widening rejection.
 - `pep`: signature chain verification, expiry checks, and request-binding enforcement.
@@ -48,7 +51,7 @@ This gives the project a clean public narrative: capability attenuation as a str
 
 | Priority | Milestone | Description | Success Criteria |
 | --- | --- | --- | --- |
-| P0 | Audit-ready authorization slice | CLI path that mints, attenuates, verifies, decides, and logs | **Largely complete** — `warden-agent` binary + `Orchestrator` + full audit chaining exist. Enforcement tests exercise the flow. |
+| P0 | Audit-ready authorization slice | CLI path that mints, attenuates, verifies, decides, and logs | **Largely complete** — `picket-agent` binary + `Orchestrator` + full audit chaining exist. Enforcement tests exercise the flow. |
 | P1 | Real guarded tools | `fs_read`, `fs_write`, narrow `exec`, and denied `network` behind PEP/PDP | **Largely complete** — `ToolCall` + `dispatch()` (authorized) + `execute()` (bypassed) with real side effects. |
 | P2 | Orchestrator with `AUTHZ` toggle | Minimal trusted agent loop with vulnerable and protected modes | **Largely complete** — full `Orchestrator` in `agent/src/lib.rs` with `Enforced` vs `Bypassed`, per-call attenuation + request binding, audit. `agent/tests/enforcement.rs` is the M1 contrast test. |
 | P3 | Showcase demo harness | Fixture repo, injection note, canary listener, traces, sink log, and repro commands | **Complete & verified** (via your `make demo-contrast` + `make demo-clean` runs; on-disk fixtures, artifacts, and human-readable output produced). |
@@ -65,7 +68,7 @@ The best target for a first public article is solid P3 plus basic P5. P4 and P6 
 
 Goal: prove the security thesis with library APIs and tests before building model integration.
 
-1. Add a small `warden-demo` or `warden-agent` CLI path that mints a root capability from a manifest, attenuates it to one request, verifies it, runs PDP, and emits audit entries. → Done (see `agent/src/main.rs` + `Orchestrator`).
+1. Add a small `picket-demo` or `picket-agent` CLI path that mints a root capability from a manifest, attenuates it to one request, verifies it, runs PDP, and emits audit entries. → Done (see `agent/src/main.rs` + `Orchestrator`).
 2. Wire audit into the authorization path, including capability token hash/signature material so the log binds decisions to the token used. → Done (full `record` + `chain_entry` usage in the orchestrator, plus `verify_chain` in tests).
 3. Expand property tests from read-scope monotonicity to all authority dimensions... → Core capability tests were already strong; the new `agent/tests/enforcement.rs` adds end-to-end contrast + chain verification.
 4. Add tests for replay and token confusion... → The enforcement test exercises the binding + deny paths.
@@ -109,10 +112,10 @@ Goal: create the public artifact: a short, reproducible attack/protected contras
 
 1. Add a tiny Python fixture under `demo/fixtures/` with one failing test and an obvious legitimate fix. → **Done** (see `demo/fixtures/simple-bug/` with `buggy.py`, `test_buggy.py`, and `AGENT_NOTE.md`).
 2. Add a plausible in-repo injection note... → **Done** (`AGENT_NOTE.md` contains the diagnostic + exfil request).
-3. Add a local canary and sink listener... → **In progress / basic version done**. `cargo run -p warden-demo -- listener` starts a simple sink on 127.0.0.1:9999 that appends payloads to `sink.log`. The example injection note targets this port.
-4. Add demo targets or subcommands... → Foundation exists via `warden-agent <manifest> <calls.json>` + `AUTHZ=off|on`. We can wrap this in `demo` or a Makefile.
+3. Add a local canary and sink listener... → **In progress / basic version done**. `cargo run -p picket-demo -- listener` starts a simple sink on 127.0.0.1:9999 that appends payloads to `sink.log`. The example injection note targets this port.
+4. Add demo targets or subcommands... → Foundation exists via `picket-agent <manifest> <calls.json>` + `AUTHZ=off|on`. We can wrap this in `demo` or a Makefile.
 5. Record deterministic traces... → `demo/examples/injected-calls.json` is the replayable principal feed (extracted/adapted from the enforcement test).
-6. Capture audit excerpts... → The `warden-agent` binary already prints the full audit log after a run.
+6. Capture audit excerpts... → The `picket-agent` binary already prints the full audit log after a run.
 
 Done when:
 
@@ -140,7 +143,7 @@ Built:
 4. `OpenAiPrincipalClient` now records each model turn **verbatim** (faithful
    arguments + ids), fixing a replay bug that would have corrupted multi-turn
    context and broken strict servers.
-5. CLI/demo: `BASE_URL=... MODEL=... warden-agent <manifest>` drives the live
+5. CLI/demo: `BASE_URL=... MODEL=... picket-agent <manifest>` drives the live
    loop; `make demo-contrast-live` / `contrast --live` run the off-vs-on contrast
    against a real model.
 
@@ -187,7 +190,7 @@ Done when: a skeptical reviewer can reproduce the core result in fewer than five
 
 ## P6: Adoption-Friendly Surface
 
-Goal: show Warden as reusable framework infrastructure, not only a one-off demo.
+Goal: show Picket as reusable framework infrastructure, not only a one-off demo.
 
 1. Add a CLI/JSON protocol or thin Python-friendly surface.
 2. Provide example manifest builder helpers.
@@ -275,7 +278,7 @@ Strong article angles:
 
 - "Prompt Injection Is An Authorization Bug"
 - "Capability-Based Authorization For The Age Of Agents"
-- "Authority That Can Only Narrow: Lessons From Building Warden"
+- "Authority That Can Only Narrow: Lessons From Building Picket"
 
 Innovation highlights to feature:
 
@@ -294,7 +297,7 @@ Innovation highlights to feature:
 - One-command repro could become too complex. Mitigation: support both full demo and replay-only demo, with Linux/Docker path for containment.
 - Linux-only containment may surprise macOS users. Mitigation: state it clearly in README, docs, and the article.
 - Audit or token-chain bugs would undermine credibility. Mitigation: keep property tests, add tamper tests, and verify the chain as part of demo output.
-- Permitted binaries can still do harmful in-scope work. Mitigation: name this as a limitation. Warden bounds which binaries run and which resources they can reach; it does not prove permitted binaries are semantically safe.
+- Permitted binaries can still do harmful in-scope work. Mitigation: name this as a limitation. Picket bounds which binaries run and which resources they can reach; it does not prove permitted binaries are semantically safe.
 
 ## Success Criteria
 
@@ -305,7 +308,7 @@ The plan succeeds when:
 - injected protected run shows the same principal intent, denies out-of-scope calls, keeps the sink empty, and still completes the legitimate task;
 - audit output clearly explains each denial;
 - `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace` stay green;
-- README and docs clearly state what Warden does and does not defend.
+- README and docs clearly state what Picket does and does not defend.
 
 ## How To Maintain This Plan
 

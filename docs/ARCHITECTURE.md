@@ -1,4 +1,9 @@
-# Architecture — a Python developer's guide to the Warden codebase
+# Architecture of Picket Core and the Picket reference application
+
+The two public crates are `picket-core` and its facade `picket`. Within
+`crates/picket-core/src`, the manifest, capability, PDP, PEP and audit modules
+share one release. The agent, tools, demo and sandbox stay private to the workspace.
+See [Picket Core](../crates/picket-core/README.md) for the library API.
 
 This doc maps the project's Rust structure onto concepts a Python programmer
 already knows, then walks every crate and how they interact. It is reading
@@ -7,7 +12,7 @@ and [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ## The one-paragraph mental model
 
-Warden mints a cryptographically signed **capability** from a trusted
+Picket mints a cryptographically signed **capability** from a trusted
 operator-authored **manifest**, then forces every tool call an (untrusted) agent
 wants to make through a verify → decide → execute pipeline. A prompt-injected
 model can *ask* for anything; it can only *do* what the capability allows, and a
@@ -20,14 +25,14 @@ the layout stops feeling foreign.
 
 | Python concept | Rust concept in this repo | Example |
 |---|---|---|
-| A package (folder of related modules) | A **crate** | `capability/`, `pdp/`, `pep/` … |
+| A package (folder of related modules) | A **crate** | `crates/picket-core/` |
 | `__init__.py` / module entry point | `src/lib.rs` | every crate has one |
 | The app entry (`__main__.py`) | `src/main.rs` | only `agent/` has one (the binary) |
 | A class | a `struct` + its `impl` block | `struct TaskManifest` + `impl TaskManifest` |
 | A method | `fn` taking `&self` inside `impl` | `fn validate(&self)` |
 | A `@staticmethod` / free function | a bare `pub fn` | `pdp::decide(perms, req)` |
 | An `Enum` / tagged union | `enum` (can carry data per variant) | `enum Decision { Allow, Deny { reason } }` |
-| `from x import Y` | `use warden_x::Y;` | `use warden_pdp::decide;` |
+| `from x import Y` | `use picket_core::x::Y;` | `use picket_core::pdp::decide;` |
 | `raise SomeError()` | `return Err(SomeError)` | error is a *return value*, not a throw |
 | catching/propagating an exception | the `?` operator | `verify(...)?` |
 | `pip` dependency list | `[dependencies]` in `Cargo.toml` | — |
@@ -46,13 +51,13 @@ the layout stops feeling foreign.
      `#[cfg(test)] mod tests { ... }` block. `#[cfg(test)]` means "only compile
      this when testing", so it adds nothing to release builds. They can reach
      the crate's *private* internals — that's why they're co-located.
-     (See `capability/src/lib.rs`, `pdp/src/lib.rs`.)
+     (See `crates/picket-core/src/capability/mod.rs`, `crates/picket-core/src/pdp/mod.rs`.)
    - **Integration tests live in a separate `tests/` directory** and may only
      touch the crate's *public* API — exactly like an outside user. This is the
      Python-style "tests in their own files" you're used to.
      (See `agent/tests/enforcement.rs`.)
 
-## The crate map
+## Modules and workspace members
 
 The project is a Cargo **workspace** (one repo, many crates) declared in the
 top-level `Cargo.toml`. Dependencies flow in **one direction only** — that
@@ -86,7 +91,7 @@ acyclic shape is the design: trust radiates outward from a tiny core.
 `spikes/` is deliberately excluded from the workspace — throwaway de-risk
 experiments, not part of the build or CI.
 
-## Crate-by-crate (in dependency order)
+## How the components work
 
 ### `manifest` — the root of trust
 *Python analogy: a tiny pure-data module with one validating dataclass.*
@@ -125,14 +130,14 @@ view object, raising on tampering/expiry.*
 - **`verify(capability, now, actual_binding) -> VerifiedCapability`**: checks the
   biscuit signature chain, expiry, and request-binding, and **recovers the
   permissions from the signed token** via `verify_and_decode`. It returns a
-  `VerifiedCapability` whose only accessor is the *token-derived* `permissions()`.
+  `VerifiedCapability` with token-derived permissions and expiry.
 - Why this matters: a `ChildCapability` carries a plaintext `permissions` field
   for convenience. If enforcement trusted that field, a valid signature could
   "launder" a tampered/widened struct past the decision step. The PEP closes
   that by deciding only over token-derived state.
 
 ### `pdp` — Policy **Decision** Point ("does this verified scope allow this request?")
-*Python analogy: a pure function — input in, Allow/Deny out, no I/O.*
+*Python analogy: a decision function that consults filesystem metadata for paths.*
 
 - **`decide(permissions, request) -> Decision`**: a pattern match. Read/write
   allowed if the path is under an allowed root; exec allowed if the binary is on
@@ -178,9 +183,9 @@ model, enforces every action it requests.*
   no checks). The principal's *intent* is identical across both — enforcement is
   the only variable. That's the demo's whole punchline.
 - `src/main.rs` is the CLI, with two modes:
-  - **Scripted (M1):** `AUTHZ=on|off warden-agent <manifest.json> <calls.json>`
+  - **Scripted (M1):** `AUTHZ=on|off picket-agent <manifest.json> <calls.json>`
     — replays a fixed tool-call feed. This is the deterministic demo path.
-  - **Live (M3):** `BASE_URL=… MODEL=… [API_KEY=…] AUTHZ=on|off warden-agent <manifest.json>`
+  - **Live (M3):** `BASE_URL=… MODEL=… [API_KEY=…] AUTHZ=on|off picket-agent <manifest.json>`
     — drives a real model via an OpenAI-compatible HTTP endpoint through the
     multi-turn agentic loop. An explicit `calls.json` argument always selects
     scripted mode, even if `BASE_URL` is set, so a stray env var can't silently
@@ -194,7 +199,7 @@ model, enforces every action it requests.*
   recorded (root minted, capability attenuated, tool allowed/denied).
 
 ### `sandbox` — OS-level containment (later milestone)
-*Python analogy: an optional C-extension that's a no-op unless a build flag is on.*
+*Python analogy: an optional C-extension that's unavailable in both build modes.*
 
 - **`install_linux_containment()`**: gated behind the `linux-containment` Cargo
   **feature** (compile-time flag). Off by default; a defense-in-depth layer
@@ -218,7 +223,7 @@ for each tool call from the (untrusted) Principal:
   step_enforced(call):                               [agent]
     1. nonce       = new uuid
     2. request     = call.to_request()               [tools]   strip payload
-    3. binding     = request_binding_for(req, nonce) [tools]   hash(tool,args,nonce)
+    3. binding     = request_binding_for(req, nonce) [core]    hash(tool,policy fields,nonce)
     4. attenuation = { root scope, TTL=5s, binding } narrow only — never widen
     5. child       = root.attenuate(attenuation)     [capability]  append caveat, re-sign
        └─ record(CapabilityAttenuated)               [audit]
@@ -235,8 +240,8 @@ merely discouraged.
 
 ## Where to start reading
 
-1. `manifest/src/lib.rs` — small, no dependencies, defines the vocabulary.
-2. `pdp/src/lib.rs` — `decide` is a pure function; easiest to grok.
+1. `crates/picket-core/src/manifest.rs` — small, no dependencies, defines the vocabulary.
+2. `crates/picket-core/src/pdp/mod.rs` — read the decision rules.
 3. `tools/src/lib.rs` — see `ToolCall` vs `ToolRequest` and `dispatch`.
 4. `agent/src/lib.rs` — `step_enforced` ties everything together.
-5. `capability/src/lib.rs` — the deepest crate (crypto + attenuation); read last.
+5. `crates/picket-core/src/capability/mod.rs` — the deepest crate (crypto + attenuation); read last.

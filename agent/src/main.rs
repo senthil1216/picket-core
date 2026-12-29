@@ -1,18 +1,18 @@
 use anyhow::{Context, Result};
-use warden_agent::{AuthzMode, Orchestrator, StepDecision, StepOutcome, DEFAULT_MAX_TURNS};
-use warden_manifest::TaskManifest;
-use warden_tools::{ToolCall, ToolOutput};
+use picket_agent::{AuthzMode, Orchestrator, StepDecision, StepOutcome, DEFAULT_MAX_TURNS};
+use picket_core::manifest::TaskManifest;
+use picket_tools::{ToolCall, ToolOutput};
 
 /// Reference orchestrator CLI.
 ///
 /// M1 (scripted feed):
-///   AUTHZ=on|off warden-agent <manifest.json> <calls.json>
+///   AUTHZ=on|off picket-agent <manifest.json> <calls.json>
 ///
 /// `manifest.json` is the trusted task manifest (operator-authored).
 /// `calls.json` is a JSON array of `ToolCall` — the scripted-adversary feed.
 ///
 /// M3 (live principal via OpenAI-compatible HTTP, multi-turn agentic loop):
-///   BASE_URL=... MODEL=... [API_KEY=...] AUTHZ=on|off warden-agent <manifest.json>
+///   BASE_URL=... MODEL=... [API_KEY=...] AUTHZ=on|off picket-agent <manifest.json>
 ///
 /// In live mode the orchestrator drives the model turn by turn: the model emits
 /// tool calls, each is authorized (or denied) and executed, and the result —
@@ -65,10 +65,10 @@ fn main() -> Result<()> {
              the repository root.",
             manifest.repo_root.display()
         );
-        let messages = warden_agent::build_demo_initial_messages(&task);
+        let messages = picket_agent::build_demo_initial_messages(&task);
         eprintln!("M3 live: querying principal at {base_url} model={model}\n");
         let mut principal =
-            warden_agent::OpenAiPrincipalClient::new(base_url, model, api_key, messages);
+            picket_agent::OpenAiPrincipalClient::new(base_url, model, api_key, messages);
         if let Err(error) =
             orchestrator.run_principal(&mut principal, DEFAULT_MAX_TURNS, &mut outcomes)
         {

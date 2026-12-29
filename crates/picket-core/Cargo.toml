@@ -1,0 +1,25 @@
+[package]
+name = "picket-core"
+version = "0.1.0"
+description = "In-process authorization for agent tools with scoped, time-limited capabilities"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+keywords = ["authorization", "capabilities", "agents", "policy", "biscuit"]
+categories = ["authentication"]
+include = ["src/**", "tests/**", "examples/**", "README.md", "LICENSE"]
+
+[dependencies]
+biscuit-auth.workspace = true
+blake3.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile = "3"

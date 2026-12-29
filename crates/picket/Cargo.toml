@@ -1,0 +1,15 @@
+[package]
+name = "picket"
+version = "0.1.0"
+description = "A small authorization API for AI agent tool requests"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+keywords = ["authorization", "capabilities", "agents", "policy"]
+categories = ["authentication"]
+include = ["src/**", "tests/**", "examples/**", "README.md", "LICENSE"]
+
+[dependencies]
+picket-core.workspace = true
