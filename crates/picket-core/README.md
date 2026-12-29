@@ -44,11 +44,13 @@ persists each record, and stores a trusted checkpoint separately.
 ```rust
 use picket_core::{audit::{chain_entry, verify_chain, AuditEvent}, Utc, Uuid};
 
-let first = chain_entry([0; 32], Utc::now(), AuditEvent::RootMinted {
-    task_id: Uuid::new_v4(),
-})?;
+let task_id = Uuid::new_v4();
+let first = chain_entry([0; 32], Utc::now(), AuditEvent::RootMinted { task_id })?;
 let next = chain_entry(first.entry_hash, Utc::now(), AuditEvent::ToolAllowed {
+    task_id,
     tool_name: "fs_read".into(),
+    target: Some("/project/docs/guide.md".into()),
+    nonce: None,
 })?;
 verify_chain(&[first, next])?;
 # Ok::<(), picket_core::audit::AuditError>(())

@@ -48,6 +48,7 @@ pub enum NetworkPolicy {
 
 /// A structural error in the trusted task description.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ManifestError {
     #[error("task manifest must have a non-zero TTL")]
     EmptyTtl,

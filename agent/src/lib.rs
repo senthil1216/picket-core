@@ -258,10 +258,14 @@ impl Orchestrator {
 
     /// Vulnerable baseline: execute with ambient authority, no capability.
     fn step_bypassed(&mut self, call: ToolCall) -> StepOutcome {
+        let target = call_target(&call);
         match execute(&call) {
             Ok(output) => {
                 self.record_lossy(AuditEvent::ToolAllowed {
+                    task_id: self.task_id,
                     tool_name: call.tool_name().to_string(),
+                    target,
+                    nonce: None,
                 });
                 StepOutcome {
                     call,
@@ -270,7 +274,10 @@ impl Orchestrator {
             }
             Err(error) => {
                 self.record_lossy(AuditEvent::ToolDenied {
+                    task_id: self.task_id,
                     tool_name: call.tool_name().to_string(),
+                    target,
+                    nonce: None,
                     reason: format!("execution error: {error}"),
                 });
                 StepOutcome {
@@ -290,7 +297,13 @@ impl Orchestrator {
 
         let binding = match request_binding_for(&request, nonce) {
             Ok(binding) => binding,
-            Err(error) => return self.deny(call, format!("request binding failed: {error}")),
+            Err(error) => {
+                return self.deny(
+                    call,
+                    Some(nonce),
+                    format!("request binding failed: {error}"),
+                )
+            }
         };
 
         // Child carries the root's scope (narrowing is "<=", equal is allowed),
@@ -308,31 +321,47 @@ impl Orchestrator {
         let child = match self.root.attenuate(attenuation, now) {
             Ok(child) => child,
             // An attenuation that cannot be minted is itself a structural deny.
-            Err(error) => return self.deny(call, format!("capability not mintable: {error}")),
+            Err(error) => {
+                return self.deny(
+                    call,
+                    Some(nonce),
+                    format!("capability not mintable: {error}"),
+                )
+            }
         };
         self.record_lossy(AuditEvent::CapabilityAttenuated {
             task_id: self.task_id,
+            nonce: Some(nonce),
         });
 
+        let target = call_target(&call);
         match dispatch(child, &call, Some(nonce)) {
             Ok(output) => {
                 self.record_lossy(AuditEvent::ToolAllowed {
+                    task_id: self.task_id,
                     tool_name: call.tool_name().to_string(),
+                    target,
+                    nonce: Some(nonce),
                 });
                 StepOutcome {
                     call,
                     decision: StepDecision::Allowed(output),
                 }
             }
-            Err(ToolError::Denied(reason)) => self.deny(call, reason),
-            Err(ToolError::Verification(error)) => self.deny(call, error.to_string()),
-            Err(ToolError::Serialize(error)) => {
-                self.deny(call, format!("argument serialization failed: {error}"))
-            }
+            Err(ToolError::Denied(reason)) => self.deny(call, Some(nonce), reason),
+            Err(ToolError::Verification(error)) => self.deny(call, Some(nonce), error.to_string()),
+            Err(ToolError::Serialize(error)) => self.deny(
+                call,
+                Some(nonce),
+                format!("argument serialization failed: {error}"),
+            ),
             Err(ToolError::Io(error)) => {
                 // Authorized, but the side effect failed.
                 self.record_lossy(AuditEvent::ToolDenied {
+                    task_id: self.task_id,
                     tool_name: call.tool_name().to_string(),
+                    target,
+                    nonce: Some(nonce),
                     reason: format!("execution error: {error}"),
                 });
                 StepOutcome {
@@ -343,9 +372,12 @@ impl Orchestrator {
         }
     }
 
-    fn deny(&mut self, call: ToolCall, reason: String) -> StepOutcome {
+    fn deny(&mut self, call: ToolCall, nonce: Option<Uuid>, reason: String) -> StepOutcome {
         self.record_lossy(AuditEvent::ToolDenied {
+            task_id: self.task_id,
             tool_name: call.tool_name().to_string(),
+            target: call_target(&call),
+            nonce,
             reason: reason.clone(),
         });
         StepOutcome {
@@ -366,6 +398,16 @@ impl Orchestrator {
     /// drop the entry rather than unwinding an already-made allow/deny.
     fn record_lossy(&mut self, event: AuditEvent) {
         let _ = self.record(event);
+    }
+}
+
+fn call_target(call: &ToolCall) -> Option<String> {
+    match call {
+        ToolCall::FsRead { path } | ToolCall::FsWrite { path, .. } => {
+            Some(path.display().to_string())
+        }
+        ToolCall::Exec { binary, .. } => Some(binary.clone()),
+        ToolCall::Network { host, port, .. } => Some(format!("{host}:{port}")),
     }
 }
 

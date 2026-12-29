@@ -9,6 +9,7 @@ pub mod linter;
 /// and a write decision covers its path, not the contents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub enum ToolRequest {
     /// Read the named file.
     Read { path: String },

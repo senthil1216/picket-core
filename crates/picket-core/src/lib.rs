@@ -13,9 +13,10 @@ pub mod pdp;
 pub mod pep;
 
 pub use capability::{
-    AttenuationRequest, CapabilityError, ChildCapability, RequestBinding, RootCapability,
+    AttenuationRequest, CapabilityError, ChildCapability, PermissionSet, RequestBinding,
+    RootCapability,
 };
-pub use chrono::Utc;
+pub use chrono::{DateTime, Utc};
 pub use manifest::{ExecPolicy, FilesystemPolicy, NetworkPolicy, TaskManifest};
 pub use pdp::{Decision, ToolRequest};
 pub use pep::VerificationError;
@@ -57,14 +58,26 @@ impl ChildCapability {
     pub fn authorize(
         &self,
         request: &ToolRequest,
-        now: chrono::DateTime<Utc>,
+        now: DateTime<Utc>,
+        nonce: Option<Uuid>,
+    ) -> Result<Decision, VerificationError> {
+        self.authorize_with_key(self.root_public_key(), request, now, nonce)
+    }
+
+    /// Verify using an explicit host-trusted root public key, clock, and
+    /// optional nonce, then evaluate policy without executing the tool.
+    pub fn authorize_with_key(
+        &self,
+        trusted_root_public_key: &[u8],
+        request: &ToolRequest,
+        now: DateTime<Utc>,
         nonce: Option<Uuid>,
     ) -> Result<Decision, VerificationError> {
         let actual = nonce
             .map(|n| request_binding_for(request, n))
             .transpose()
             .map_err(|_| VerificationError::RequestBindingMismatch)?;
-        let verified = pep::verify(self, now, actual.as_ref())?;
+        let verified = pep::verify_with_key(self, trusted_root_public_key, now, actual.as_ref())?;
         Ok(pdp::decide(verified.permissions(), request))
     }
 }

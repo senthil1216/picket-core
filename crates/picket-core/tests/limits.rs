@@ -67,16 +67,23 @@ fn dangling_symlink_is_denied_even_for_new_output_paths() {
 
 #[test]
 fn audit_detects_mutated_decision() {
+    let task_id = picket_core::Uuid::new_v4();
     let mut entry = chain_entry(
         [0; 32],
         Utc::now(),
         AuditEvent::ToolAllowed {
+            task_id,
             tool_name: "read".into(),
+            target: Some("/repo/a.rs".into()),
+            nonce: None,
         },
     )
     .unwrap();
     entry.event = AuditEvent::ToolAllowed {
+        task_id,
         tool_name: "write".into(),
+        target: Some("/repo/a.rs".into()),
+        nonce: None,
     };
     assert!(verify_chain(&[entry]).is_err());
 }

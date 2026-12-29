@@ -5,16 +5,16 @@
 Biscuit provides offline-attenuable, verifiable tokens with a built-in Datalog-like fact system. We use it for:
 
 - Root minting from the trusted manifest.
-- Append-only child creation (the attenuation algebra itself is provided by biscuit; we wrap it with a type-level single-constructor API so that "widen" is literally not expressible in the public Rust API).
-- Cryptographic binding of request-specific facts (tool name + blake3(arg hash) + nonce) so that a child token is single-use and bound to one exact invocation.
+- Append-only child creation: Rust's `validate_attenuation` prevents invalid blocks from being minted, and every Biscuit block embeds Datalog `check if` rules over expiry, read/write roots, exec allowlists, network policy, and request bindings so any appended block can only narrow authority even if the raw token crosses a trust boundary.
+- Cryptographic binding of request-specific facts (tool name + blake3(arg hash) + nonce) so that a child token is bound to one exact invocation.
 
 However, the actual *policy decision* (is this ToolRequest allowed under the current permission set?) is performed in Rust (`pdp::decide`) over the `PermissionSet` that was extracted from the latest biscuit block.
 
 Reasons:
 - Architectural default-deny is easier to guarantee in ordinary Rust control flow than in a set of Datalog rules that could be shadowed or accidentally made permissive.
-- The static linter (`pdp::linter`) can reject obviously dangerous policy at manifest load time (e.g. readable root = `/`).
+- The static linter (`pdp::linter`) can flag obviously dangerous policy (e.g. readable or writable root = `/`).
 - Property-based tests over the decision function are straightforward.
-- We still get the benefits of biscuit for the token layer (attenuation, signature chain, offline use, tamper-evident facts).
+- We still get the benefits of biscuit for the token layer (cryptographic signature chain, embedded `check if` attenuation constraints in every block, and monotonic verification on decode).
 
 ### Enforcement reads the token, not the struct
 
@@ -65,7 +65,7 @@ Every mint, attenuation, allow, and deny is recorded via `audit::chain_entry`. T
 - Event (including the exact failing caveat name + request context on denies)
 - Timestamp, UUID, etc.
 
-`audit::verify_chain` can be run after a demo (or in production) to detect tampering with either the log or the tokens that were referenced.
+`audit::verify_chain` can be run after a demo (or in production) to detect tampering with any recorded audit entry or its link to the preceding entry. (Capability token signatures are verified separately by `pep::verify` / `pep::verify_with_key`, not hashed into `AuditEntry`.)
 
 The current implementation is intentionally simple (in-memory `Vec<AuditEntry>` for the orchestrator, blake3 hashes). A production version could stream to a file or remote store while still offering the same `verify_chain` API.
 

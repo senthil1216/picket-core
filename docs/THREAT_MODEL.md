@@ -10,7 +10,7 @@ This document makes the security claims, trusted computing base, and limitations
 
 - The operator and their task instruction.
 - The task manifest (operator-authored, provenance outside the runtime workspace; lives in the TCB).
-- The capability authority (holds the root signing key; runs under operator control).
+- The capability authority (mints an ephemeral per-task Ed25519 root keypair inside trusted host code, discards the private key after signing block 0, and retains the public verification key).
 - The code integrity of:
   - The orchestrator (trusted code, even when behaviorally driven by an untrusted principal).
   - Picket Core and the private Picket tools crate.

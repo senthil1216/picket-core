@@ -235,8 +235,10 @@ for each tool call from the (untrusted) Principal:
 ```
 
 The invariant that makes it safe: **a denial returns before `execute` runs**, so
-an out-of-scope action never has any effect — it is structurally impossible, not
-merely discouraged.
+an out-of-scope tool request never executes via Picket's guarded dispatch — it is
+structurally prevented at the authorization boundary, not merely discouraged.
+(Actions performed *inside* an allowlisted interpreter such as `python3` are outside
+in-process authorization and require OS-level confinement in `picket-runtime`.)
 
 ## Where to start reading
 
