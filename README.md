@@ -4,7 +4,6 @@
 [![docs.rs](https://docs.rs/picket/badge.svg)](https://docs.rs/picket)
 [![CI](https://github.com/senthil1216/picket-core/actions/workflows/ci.yml/badge.svg)](https://github.com/senthil1216/picket-core/actions/workflows/ci.yml)
 [![MSRV](https://img.shields.io/crates/msrv/picket.svg)](https://crates.io/crates/picket)
-[![dependencies](https://deps.rs/repo/github/senthil1216/picket-core/status.svg)](https://deps.rs/repo/github/senthil1216/picket-core)
 [![license](https://img.shields.io/crates/l/picket.svg)](LICENSE)
 
 **Version 0.2.0 · Rust 1.88+ · Apache-2.0**

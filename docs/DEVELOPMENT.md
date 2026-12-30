@@ -65,7 +65,7 @@ The "main" ruleset currently enforces (matching and extending the previous branc
 - Block force pushes (`non_fast_forward`)
 - Block deletions of the protected ref
 
-The "release-tags" ruleset (`.github/rulesets/tags.json`) additionally blocks deletions and non-fast-forward updates on `refs/tags/v*` so published release tags stay immutable.
+The "release-tags" ruleset (`.github/rulesets/tags.json`) additionally blocks deletions and all updates (including fast-forward moves) on `refs/tags/v*` so published release tags stay immutable.
 
 Bypass is not granted to admins by default (enforced for everyone).
 
