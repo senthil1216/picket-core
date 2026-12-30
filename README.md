@@ -1,5 +1,12 @@
 # Picket Core
 
+[![crates.io](https://img.shields.io/crates/v/picket.svg)](https://crates.io/crates/picket)
+[![docs.rs](https://docs.rs/picket/badge.svg)](https://docs.rs/picket)
+[![CI](https://github.com/senthil1216/picket-core/actions/workflows/ci.yml/badge.svg)](https://github.com/senthil1216/picket-core/actions/workflows/ci.yml)
+[![MSRV](https://img.shields.io/crates/msrv/picket.svg)](https://crates.io/crates/picket)
+[![dependencies](https://deps.rs/repo/github/senthil1216/picket-core/status.svg)](https://deps.rs/repo/github/senthil1216/picket-core)
+[![license](https://img.shields.io/crates/l/picket.svg)](LICENSE)
+
 **Version 0.2.0 · Rust 1.88+ · Apache-2.0**
 
 Give a tool caller a smaller set of permissions for a limited time. Picket
@@ -25,12 +32,11 @@ DENY   send data (network policy denies all egress)
 
 ## Use it from another Rust project
 
-For a project next to this checkout, add one dependency to its `Cargo.toml`.
-Adjust the relative path if you cloned the repository under a different name.
+Add `picket` from [crates.io](https://crates.io/crates/picket) (or run `cargo add picket`):
 
 ```toml
 [dependencies]
-picket = { path = "../picket-core/crates/picket" }
+picket = "0.2"
 ```
 
 ```rust
@@ -87,4 +93,5 @@ existing `make demo-*` commands. Its agent, network client, demo tools and
 unimplemented sandbox are excluded from both packages.
 
 [Architecture](docs/ARCHITECTURE.md) · [Development](docs/DEVELOPMENT.md) ·
-[Release checks](docs/RELEASING.md) · [License](LICENSE)
+[Release checks](docs/RELEASING.md) · [Contributing](CONTRIBUTING.md) ·
+[Security](SECURITY.md) · [License](LICENSE)

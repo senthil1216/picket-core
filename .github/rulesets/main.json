@@ -44,6 +44,9 @@
         "required_status_checks": [
           {
             "context": "Rust"
+          },
+          {
+            "context": "packages"
           }
         ]
       }
