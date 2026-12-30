@@ -61,9 +61,11 @@ The "main" ruleset currently enforces (matching and extending the previous branc
 - Require a pull request before merging to `main`
 - Allowed merge methods on PRs: squash, rebase (no direct merge commits)
 - Require all conversations on the PR to be resolved before merge
-- Require status checks to pass (the "Rust" job from CI, with strict "up-to-date" policy)
+- Require status checks to pass (`Rust` and `packages` jobs from CI, with strict "up-to-date" policy)
 - Block force pushes (`non_fast_forward`)
 - Block deletions of the protected ref
+
+The "release-tags" ruleset (`.github/rulesets/tags.json`) additionally blocks deletions and all updates (including fast-forward moves) on `refs/tags/v*` so published release tags stay immutable.
 
 Bypass is not granted to admins by default (enforced for everyone).
 
